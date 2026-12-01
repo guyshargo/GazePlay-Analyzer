@@ -215,10 +215,6 @@ table.clickable tbody tr:hover td { background: var(--accent-soft); }
 .error-card { border-color: #eba59d; }
 .error-card p { color: #9c2a1b; }
 
-/* ---------- full-page drop overlay ---------- */
-.drop-overlay { position: fixed; inset: 0; background: rgba(29, 79, 145, .12); backdrop-filter: blur(2px); z-index: 100; display: grid; place-items: center; pointer-events: none; }
-.drop-overlay div { background: var(--surface); border: 2px dashed var(--accent); border-radius: 16px; padding: 28px 44px; font-size: 18px; font-weight: 650; color: var(--accent); box-shadow: var(--shadow); }
-
 /* ---------- videos + synchronisation ---------- */
 .vgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 .vcol { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
@@ -347,3 +343,68 @@ table.clickable tbody tr:hover td { background: var(--accent-soft); }
 .offset-input input { width: 84px; }
 .sep-row { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
 @media (max-width: 1100px) { .offset-ctl { flex-wrap: wrap; } }
+
+/* ---------- navigation ---------- */
+.tabs { display: flex; gap: 4px; margin-left: 36px; margin-right: auto; }
+.tabs a { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 9px; font-weight: 600; font-size: 14.5px; color: var(--text-2); text-decoration: none; }
+.tabs a:hover { background: var(--bg); color: var(--text); }
+.tabs a.active { background: var(--accent-soft); color: var(--accent); }
+.tabs .count { font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 99px; background: var(--accent); color: #fff; }
+@media (max-width: 760px) { .topbar { flex-wrap: wrap; gap: 10px; } .tabs { margin-left: 0; } }
+
+/* ---------- run bar: name + background note ---------- */
+.runbar { flex-wrap: wrap; }
+.run-name { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.run-name input { font: inherit; font-size: 14.5px; width: 260px; border: 1px solid var(--line-strong); border-radius: 10px; padding: 10px 12px; background: var(--surface); }
+.run-name input:focus { outline: none; border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(42, 120, 214, .15); }
+.started-note { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 16px; border-radius: 12px; border: 1px solid #9fd3a9; background: #f6fbf7; font-size: 14px; }
+.started-note b { margin-right: 2px; }
+.started-note a { color: var(--accent); font-weight: 600; }
+
+/* ---------- status badges ---------- */
+.status { display: inline-flex; align-items: center; font-size: 12px; font-weight: 700; border-radius: 99px; padding: 2px 10px; white-space: nowrap; }
+.st-queued { background: var(--bg); color: var(--text-2); border: 1px solid var(--line-strong); }
+.st-running { background: var(--accent-soft); color: var(--accent); }
+.st-running::before { content: ""; width: 9px; height: 9px; margin-right: 6px; border: 2px solid rgba(29, 79, 145, .3); border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; }
+.st-completed { background: var(--good-soft); color: var(--good-ink); }
+.st-failed { background: var(--bad-soft); color: #9c2a1b; }
+.st-detail { margin-left: 8px; font-size: 12.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+
+/* ---------- library ---------- */
+.lib-card { padding: 18px 20px 16px; }
+.lib-filters { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+.lib-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.lib-filters select { width: 170px; }
+.lib-filters .btn-ghost:disabled { opacity: .45; cursor: default; }
+.lib-count { margin-left: auto; align-self: center; }
+.lib-wrap { max-height: none; margin-top: 14px; }
+.run-link { color: var(--text); font-weight: 650; text-decoration: none; }
+.run-link:hover { color: var(--accent); text-decoration: underline; }
+.sub-id { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.nowrap { white-space: nowrap; }
+.inputs-cell { font-size: 12.5px; color: var(--text-2); max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.data td.empty { text-align: center; color: var(--text-3); padding: 28px 12px; cursor: default; }
+.pager { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 14px; }
+.pager button:disabled { opacity: .45; cursor: default; }
+
+/* ---------- one run ---------- */
+.back-link { display: inline-block; margin-bottom: 10px; font-size: 14px; font-weight: 600; color: var(--accent); text-decoration: none; }
+.back-link:hover { text-decoration: underline; }
+#runMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 13.5px; }
+.dot-sep { color: var(--text-3); }
+.results-sub { margin: 0 0 14px; }
+#dlVideo[hidden], #dlExcel[hidden] { display: none !important; }
+.orig-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+@media (max-width: 860px) { .orig-grid { grid-template-columns: 1fr; } }
+.orig-cell { min-width: 0; }
+.orig-title { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.orig-cell video { margin-top: 8px; aspect-ratio: 16 / 9; object-fit: contain; }
+.vtag-inline { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; padding: 2px 7px; border-radius: 5px; color: #fff; flex: none; }
+.vtag-inline.ego { background: #2a78d6; }
+.vtag-inline.room { background: #1baf7a; }
+.file-groups { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 12px; }
+@media (max-width: 860px) { .file-groups { grid-template-columns: 1fr; } }
+.file-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.file-line { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; background: var(--surface-2); }
+.file-label { font-size: 12px; color: var(--text-2); font-weight: 600; }
+.file-size { font-size: 12.5px; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }

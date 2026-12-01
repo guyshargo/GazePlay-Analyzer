@@ -24,7 +24,7 @@ def confirmed(**kw):
 
 
 def test_values_used_exactly():
-    s = Settings.from_preset("balanced")
+    s = Settings()
     apply_confirmed_sync(s, confirmed(), EGO, ROOM)
     assert s.sync_mode == "segments" and s.sync_offset_s == 7.31
     assert (s.ego_start_s, s.ego_end_s) == (16.68, 48.661)
@@ -45,11 +45,11 @@ def test_values_used_exactly():
 ])
 def test_rejected(bad, msg):
     with pytest.raises(ValueError, match=msg):
-        apply_confirmed_sync(Settings.from_preset("balanced"), bad, EGO, ROOM)
+        apply_confirmed_sync(Settings(), bad, EGO, ROOM)
 
 
 def test_negative_offset_and_rounding_tolerance():
-    s = Settings.from_preset("balanced")
+    s = Settings()
     # room camera started 3 s AFTER the glasses; ego_start 2.98 is 0.02 s before the room video exists
     apply_confirmed_sync(s, confirmed(offset=-3.0, ego_start=2.98, ego_end=70.02, audio_offset=None), EGO, ROOM)
     assert s.ego_start_s == 3.0 and s.ego_end_s == 70.0 and s.room_start_s == 0.0
@@ -57,5 +57,5 @@ def test_negative_offset_and_rounding_tolerance():
 
 
 def test_new_defaults():
-    s = Settings.from_preset("balanced")
+    s = Settings()
     assert s.include_people is False and s.child_selection == "only"

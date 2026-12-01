@@ -1,15 +1,19 @@
 """Settings, quality presets and object vocabularies."""
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_NAME = "GazePlay Analyzer"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = APP_DIR / "models"
 WORKSPACE_DIR = APP_DIR / "workspace"
-RESULTS_DIR = APP_DIR / "results"
+RESULTS_DIR = APP_DIR / "results"          # command-line runs (the app keeps its runs in DATA_DIR)
+# Run history: SQLite database + one folder per run. Point GAZEPLAY_DATA_DIR at persistent storage
+# (e.g. a Docker volume) to keep the history when the application is reinstalled or replaced.
+DATA_DIR = Path(os.environ.get("GAZEPLAY_DATA_DIR") or APP_DIR / "data").resolve()
 
 # ---------------------------------------------------------------------------
 # Labels written to the output file
@@ -79,49 +83,40 @@ DISCOVERY_SYNONYMS = {
 }
 
 # ---------------------------------------------------------------------------
-# Quality presets (CPU friendly). Model names fall back automatically when the
+# The analysis always runs in "Accurate" mode (the former Fast / Balanced presets were removed):
+# 10 time points per second, the larger models and 800 px input. To save time, the detection
+# models run only at keyframes (see keyframes.py). Model names fall back automatically when the
 # newer YOLO26-based checkpoints are unavailable in the installed ultralytics.
 # ---------------------------------------------------------------------------
-PRESETS = {
-    "fast": dict(
-        sample_rate=3.0, det_imgsz=512, pose_imgsz=512,
-        object_models=["yoloe-26s-seg.pt", "yoloe-11s-seg.pt"],
-        pose_models=["yolo26n-pose.pt", "yolo11n-pose.pt"],
-    ),
-    "balanced": dict(
-        sample_rate=5.0, det_imgsz=640, pose_imgsz=640,
-        object_models=["yoloe-26s-seg.pt", "yoloe-11s-seg.pt"],
-        pose_models=["yolo26n-pose.pt", "yolo11n-pose.pt"],
-    ),
-    "accurate": dict(
-        sample_rate=10.0, det_imgsz=800, pose_imgsz=800,
-        object_models=["yoloe-26m-seg.pt", "yoloe-11m-seg.pt"],
-        pose_models=["yolo26s-pose.pt", "yolo11s-pose.pt"],
-    ),
-}
-
-PRESET_DESCRIPTIONS = {
-    "fast": "3 samples/s - quickest, good for a first look",
-    "balanced": "5 samples/s - recommended",
-    "accurate": "10 samples/s, larger models - slowest",
-}
+ANALYSIS_MODE = "Accurate"
+ACCURATE_OBJECT_MODELS = ["yoloe-26m-seg.pt", "yoloe-11m-seg.pt"]
+ACCURATE_POSE_MODELS = ["yolo26s-pose.pt", "yolo11s-pose.pt"]
+DISCOVERY_MODELS = ["yoloe-26s-seg-pf.pt", "yoloe-11s-seg-pf.pt"]
 
 
 @dataclass
 class Settings:
-    preset: str = "balanced"
     # Objects to look for. Empty list = discover automatically from the videos.
     objects: list[str] = field(default_factory=list)
 
-    # Sampling / models (filled from the preset)
-    sample_rate: float = 5.0
-    det_imgsz: int = 640
-    pose_imgsz: int = 640
-    object_models: list[str] = field(default_factory=lambda: list(PRESETS["balanced"]["object_models"]))
-    pose_models: list[str] = field(default_factory=lambda: list(PRESETS["balanced"]["pose_models"]))
-    discovery_models: list[str] = field(default_factory=lambda: ["yoloe-26s-seg-pf.pt", "yoloe-11s-seg-pf.pt"])
+    # Sampling / models (Accurate mode)
+    sample_rate: float = 10.0
+    det_imgsz: int = 800
+    pose_imgsz: int = 800
+    object_models: list[str] = field(default_factory=lambda: list(ACCURATE_OBJECT_MODELS))
+    pose_models: list[str] = field(default_factory=lambda: list(ACCURATE_POSE_MODELS))
+    discovery_models: list[str] = field(default_factory=lambda: list(DISCOVERY_MODELS))
     det_conf: float = 0.25
     pose_conf: float = 0.30
+
+    # Keyframes (keyframes.py): the models run only where the picture or the gaze point changed,
+    # or at least every keyframe_max_gap_s seconds. keyframes=False runs them at every time point
+    # (the previous behaviour), for comparisons.
+    keyframes: bool = True
+    keyframe_max_gap_s: float = 1.0
+    keyframe_pixel_threshold: float = 20.0     # grey-level change (0-255) that counts as "changed"
+    keyframe_min_change: float = 0.001         # smallest change that triggers a detection, as a share of
+                                               # the whole picture (0.1 % ~ a 30x30 px object at 1280x720)
 
     # Synchronisation
     sync_mode: str = "audio"        # "audio" | "manual" | "none" | "segments"
@@ -159,13 +154,9 @@ class Settings:
     max_duration_s: float | None = None  # analyse only the first N seconds (testing)
 
     @classmethod
-    def from_preset(cls, preset: str = "balanced", **overrides) -> "Settings":
-        preset = preset if preset in PRESETS else "balanced"
-        values = dict(PRESETS[preset])
-        values["object_models"] = list(values["object_models"])
-        values["pose_models"] = list(values["pose_models"])
-        values.update({k: v for k, v in overrides.items() if v is not None})
-        return cls(preset=preset, **values)
+    def create(cls, **overrides) -> "Settings":
+        """Accurate-mode settings with the given overrides (None values are ignored)."""
+        return cls(**{k: v for k, v in overrides.items() if v is not None})
 
     def to_dict(self) -> dict:
         return asdict(self)

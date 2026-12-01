@@ -29,6 +29,7 @@ class RoomSample:
     objects: list = field(default_factory=list)
     crop: tuple | None = None
     contacts: list = field(default_factory=list)   # (label, normalised distance, score)
+    detected: bool = True                          # False: result carried over from the last keyframe
 
 
 def body_scale(p: Person) -> float:
@@ -136,14 +137,27 @@ def detection_crop(child: Person, hands, w: int, h: int, min_side: int = 320):
     return cx1, cy1, cx2, cy2
 
 
+def change_region(sample: RoomSample | None, w: int, h: int):
+    """Where to look for picture changes after a room keyframe: the detection area around the child,
+    or the whole frame (None) when no child was found (a child entering anywhere must count)."""
+    if sample is None or sample.child is None:
+        return None
+    if sample.crop is not None:
+        return sample.crop
+    return detection_crop(sample.child, [], w, h)   # hands hidden: the child's surroundings
+
+
 class RoomAnalyzer:
     def __init__(self, backend, settings):
         self.backend = backend
         self.s = settings
         self.selector = ChildSelector(settings.child_selection)
+        self.pose_calls = 0
+        self.object_calls = 0
 
     def process(self, frame: np.ndarray, t_room: float) -> RoomSample:
         h, w = frame.shape[:2]
+        self.pose_calls += 1
         people = self.backend.detect_people(frame, self.s.pose_imgsz)
         child = self.selector.select(people)
         if child is None:
@@ -153,6 +167,7 @@ class RoomAnalyzer:
         if not hands:  # nothing to compare against - save the detector call
             return RoomSample(t_room, HANDS_NOT_VISIBLE, child=child, scale=scale)
         crop = detection_crop(child, hands, w, h) if self.s.room_crop else None
+        self.object_calls += 1
         if crop is not None:
             x1, y1, x2, y2 = crop
             dets = [d.shifted(x1, y1) for d in self.backend.detect_objects(frame[y1:y2, x1:x2], self.s.det_imgsz)]

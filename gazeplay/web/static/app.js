@@ -20,19 +20,24 @@ const NON_OBJECT_FILL = {
 };
 const MATCH_FILL = { Yes: "#0ca30c", No: "#d03b3b" };
 const LABEL_TEXT = { ego: "eye-tracking video", room: "room video", gaze: "gaze data file" };
+const STATUS_TEXT = { queued: "Queued", running: "Running", completed: "Completed", failed: "Failed" };
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+  "October", "November", "December"];
+const MINE_KEY = "gp.myRuns";   // runs started from this browser tab: their Excel report downloads when done
 
 const state = {
   config: null,
   files: { ego: null, room: null, gaze: null },
   uploading: {},
   errors: {},
-  preset: "balanced",
   objects: [],
-  jobId: null,
-  poll: null,
+  starting: false,
   result: null,
   zoom: 1,
-  autoDownloaded: false,
+  view: null,
+  lib: { month: "", year: "", page: 1, pageSize: 25, token: 0, timer: null, years: [] },
+  run: { id: null, data: null, timer: null, filesSig: "", resultFor: null, token: 0 },
+  active: { ids: new Set(), timer: null },
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -75,9 +80,41 @@ function fmtEta(s) {
   return m < 60 ? `About ${m} min left` : `About ${Math.floor(m / 60)} h ${m % 60} min left`;
 }
 function pct(v) { return v === null || v === undefined ? "-" : `${Math.round(v)}%`; }
+
+async function getJSON(url, opts) {
+  const r = await fetch(url, opts);
+  let data = null;
+  try { data = await r.json(); } catch { data = null; }
+  if (!r.ok) throw new Error((data && data.error) || `Request failed (${r.status})`);
+  return data;
+}
+function fmtDateTime(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+function statusBadge(status) {
+  return el("span", { class: `status st-${status}`, text: STATUS_TEXT[status] || status });
+}
+
+/* ------------------------------------------------------------------ views & navigation */
 function showView(name) {
-  for (const v of ["setup", "progress", "results", "error"]) $(`#${v}View`).hidden = v !== name;
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (state.view !== name) window.scrollTo({ top: 0 });
+  state.view = name;
+  for (const v of ["setup", "library", "run"]) $(`#${v}View`).hidden = v !== name;
+  $$(".tabs a").forEach(a => a.classList.toggle("active", a.dataset.nav === (name === "setup" ? "new" : "library")));
+  // nothing keeps playing on a screen that is not shown
+  $$("video").forEach(v => { const sec = v.closest("section"); if (sec && sec.hidden) v.pause(); });
+  if (name !== "library") stopLibraryPoll();
+  if (name !== "run") stopRunPoll();
+}
+
+function route() {
+  const h = location.hash || "#/new";
+  const m = h.match(/^#\/runs\/([\w-]+)/);
+  if (m) openRun(m[1]);
+  else if (h.startsWith("#/library")) { showView("library"); loadLibrary(); }
+  else { showView("setup"); updateRunButton(); }
 }
 
 /* ------------------------------------------------------------------ init */
@@ -85,7 +122,7 @@ async function init() {
   try {
     state.config = await (await fetch("/api/config")).json();
   } catch (e) {
-    state.config = { presets: [], stages: [] };
+    state.config = { stages: [] };
   }
   if (state.config.detector_ready === false) {
     const b = $("#engineBadge");
@@ -93,15 +130,13 @@ async function init() {
     b.className = "badge badge-warn";
     b.textContent = "Detector not installed - run the setup script";
   }
-  initPresets();
   initObjects();
   initAdvanced();
   initDropzones();
+  initLibrary();
   VideoSync.init();
   $("#runBtn").addEventListener("click", runAnalysis);
   $("#cancelBtn").addEventListener("click", cancelRun);
-  $("#newRun").addEventListener("click", () => { showView("setup"); updateRunButton(); });
-  $("#errBack").addEventListener("click", () => { showView("setup"); updateRunButton(); });
   $("#openFolder").addEventListener("click", openFolder);
   $$(".zoom button").forEach(b => b.addEventListener("click", () => {
     $$(".zoom button").forEach(x => x.classList.toggle("active", x === b));
@@ -109,33 +144,10 @@ async function init() {
     renderTimeline();
   }));
   let rt;
-  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => state.result && renderTimeline(), 150); });
-  window.addEventListener("beforeunload", e => {
-    if (state.poll) { e.preventDefault(); e.returnValue = ""; }
-  });
-}
-
-function initPresets() {
-  const group = $("#presetGroup");
-  const presets = state.config.presets.length ? state.config.presets : [
-    { id: "fast", label: "Fast" }, { id: "balanced", label: "Balanced" }, { id: "accurate", label: "Accurate" }];
-  const saved = localStorage.getItem("gp.preset");
-  if (saved && presets.some(p => p.id === saved)) state.preset = saved;
-  for (const p of presets) {
-    const b = el("button", { type: "button", role: "radio", text: p.label });
-    b.addEventListener("click", () => { state.preset = p.id; localStorage.setItem("gp.preset", p.id); sync(); });
-    b.dataset.id = p.id;
-    group.append(b);
-  }
-  function sync() {
-    $$("button", group).forEach(b => {
-      b.classList.toggle("active", b.dataset.id === state.preset);
-      b.setAttribute("aria-checked", b.dataset.id === state.preset);
-    });
-    const p = presets.find(x => x.id === state.preset);
-    $("#presetHelp").textContent = p && p.description ? p.description.replace(" - ", " — ") : "";
-  }
-  sync();
+  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => state.result && !$("#resultsBlock").hidden && renderTimeline(), 150); });
+  window.addEventListener("hashchange", route);
+  route();
+  pollActive();
 }
 
 /* ------------------------------------------------------------------ objects (chips) */
@@ -201,30 +213,22 @@ function initDropzones() {
       if ((e.key === "Enter" || e.key === " ") && !state.files[kind] && !state.uploading[kind]) { e.preventDefault(); input.click(); }
     });
     input.addEventListener("change", () => { if (input.files[0]) uploadFile(kind, input.files[0]); input.value = ""; });
-    zone.addEventListener("dragover", e => { e.preventDefault(); e.stopPropagation(); zone.classList.add("dragover"); overlay(false); });
+    zone.addEventListener("dragover", e => { e.preventDefault(); e.stopPropagation(); zone.classList.add("dragover"); });
     zone.addEventListener("dragleave", () => zone.classList.remove("dragover"));
     zone.addEventListener("drop", e => {
       e.preventDefault(); e.stopPropagation();
-      zone.classList.remove("dragover"); overlay(false);
+      zone.classList.remove("dragover");
       const files = [...e.dataTransfer.files];
       if (files.length === 1) uploadFile(kind, files[0]);
       else if (files.length > 1) autoAssign(files);
     });
     renderZone(kind);
   }
-  const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
-  window.addEventListener("dragover", e => {
-    e.preventDefault();
-    if (!$("#setupView").hidden && hasFiles(e) && !e.target.closest?.(".drop")) overlay(true);
-  });
-  window.addEventListener("dragleave", e => { if (!e.relatedTarget) overlay(false); });
-  window.addEventListener("drop", e => {
-    e.preventDefault(); overlay(false);
-    if ($("#setupView").hidden) return;
-    autoAssign([...e.dataTransfer.files]);
-  });
+  // Files dropped outside the upload boxes are ignored. Without this the browser would open the
+  // dropped video itself and the page (with its uploads and synchronisation) would be lost.
+  window.addEventListener("dragover", e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "none"; });
+  window.addEventListener("drop", e => e.preventDefault());
 }
-function overlay(show) { $("#dropOverlay").hidden = !show; }
 
 function autoAssign(files) {
   const free = k => !state.files[k] && !state.uploading[k];
@@ -340,81 +344,326 @@ function renderZone(kind) {
   if (kind !== "gaze" && window.VideoSync) VideoSync.renderBox(kind);
 }
 
+
 function updateRunButton() {
   const ready = ["ego", "room", "gaze"].every(k => state.files[k]);
   const busy = Object.keys(state.uploading).length > 0;
   const synced = window.VideoSync && VideoSync.isConfirmed();
-  $("#runBtn").disabled = !ready || busy || !synced || !!state.poll;
+  $("#runBtn").disabled = !ready || busy || !synced || state.starting;
   const missing = ["ego", "room", "gaze"].filter(k => !state.files[k]).map(k => LABEL_TEXT[k]);
   $("#runHint").textContent = busy ? "Waiting for uploads to finish..."
     : missing.length ? `Still needed: ${missing.join(", ")}.`
     : !synced ? (VideoSync.isSyncing() ? "Synchronising the videos from their sound..." : "Confirm the video synchronisation (step 1) to continue.")
-    : `Ready. Processing a 10-minute session takes roughly 10-25 minutes on a regular computer.`;
+    : "Ready. The analysis runs in the background: you can keep working, start another one, and follow it in the Library.";
 }
 
-/* ------------------------------------------------------------------ run & progress */
+/* ------------------------------------------------------------------ start a run (in the background) */
+function myRuns() {
+  try { return JSON.parse(sessionStorage.getItem(MINE_KEY) || "{}"); } catch { return {}; }
+}
+function saveMyRuns(m) { sessionStorage.setItem(MINE_KEY, JSON.stringify(m)); }
+
 async function runAnalysis() {
   commitObjects();
   const body = {
     ego: state.files.ego.id, room: state.files.room.id, gaze: state.files.gaze.id,
-    objects: state.objects.join(", "), preset: state.preset, advanced: collectAdvanced(),
-    sync: VideoSync.getConfirmed(),
+    objects: state.objects.join(", "), advanced: collectAdvanced(),
+    sync: VideoSync.getConfirmed(), name: $("#runName").value.trim(),
   };
-  $("#runBtn").disabled = true;
+  state.starting = true;
+  updateRunButton();
   let data;
   try {
-    const r = await fetch("/api/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    data = await r.json();
-    if (!r.ok) throw new Error(data.error || "Could not start the analysis.");
+    data = await getJSON("/api/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   } catch (e) {
     $("#runHint").textContent = e.message;
+    state.starting = false;
     updateRunButton();
     return;
   }
-  state.jobId = data.job_id;
-  state.autoDownloaded = false;
-  buildStageList();
-  $("#progTitle").textContent = "Analysing your session...";
-  $("#progBar").style.width = "0%";
-  $("#progPct").textContent = "0%";
-  $("#logBox").textContent = "";
-  showView("progress");
-  state.poll = setInterval(pollStatus, 800);
-  pollStatus();
+  state.starting = false;
+  const mine = myRuns();
+  mine[data.run_id] = { downloaded: false };
+  saveMyRuns(mine);
+  state.active.ids.add(data.run_id);
+  $("#runName").value = "";
+  const run = data.run;
+  const note = $("#startedNote");
+  note.replaceChildren(
+    el("span", { class: "sb-ico ok", text: "✓" }),
+    el("div", {},
+      el("b", { text: `"${run.display_name}" ${run.status === "queued" && run.progress && run.progress.queue_position ? "is queued" : "has started"}.` }),
+      el("span", { text: " It runs in the background. You can start another analysis now (replace the files above), or " }),
+      el("a", { href: `#/runs/${data.run_id}`, text: "follow this one" }),
+      el("span", { text: "." })));
+  note.hidden = false;
+  updateRunButton();
+  pollActive();
+}
+
+/* Keeps the Library badge current, refreshes what is on screen, and downloads the Excel report of
+   runs started from this tab once they complete (as the app always did). */
+async function pollActive() {
+  clearTimeout(state.active.timer);
+  let d = null;
+  try { d = await getJSON("/api/runs?status=active&page_size=200"); } catch { /* server busy or closed */ }
+  if (d) {
+    const now = new Set(d.runs.map(r => r.id));
+    const finished = [...state.active.ids].filter(id => !now.has(id));
+    state.active.ids = now;
+    const badge = $("#activeBadge");
+    badge.hidden = !d.total;
+    badge.textContent = d.total ? `${d.total} active` : "";
+    if (finished.length) {
+      if (state.view === "library") loadLibrary();
+      const mine = myRuns();
+      for (const id of finished) {
+        if (state.view === "run" && state.run.id === id) loadRun();
+        if (mine[id] && !mine[id].downloaded) {
+          mine[id].downloaded = true;
+          saveMyRuns(mine);
+          getJSON(`/api/runs/${id}`).then(r => {
+            const x = (r.files || []).find(f => f.kind === "excel");
+            if (r.status === "completed" && x) {
+              const a = el("a", { href: x.url, download: x.name });
+              document.body.append(a);
+              a.click();
+              a.remove();
+            }
+          }).catch(() => {});
+        }
+      }
+    }
+  }
+  state.active.timer = setTimeout(pollActive, state.active.ids.size ? 2500 : 6000);
+}
+
+/* ------------------------------------------------------------------ library */
+function initLibrary() {
+  const ms = $("#filterMonth");
+  MONTHS.forEach((m, i) => ms.append(el("option", { value: String(i + 1), text: m })));
+  ms.addEventListener("change", () => { state.lib.month = ms.value; state.lib.page = 1; loadLibrary(); });
+  $("#filterYear").addEventListener("change", e => { state.lib.year = e.target.value; state.lib.page = 1; loadLibrary(); });
+  $("#clearFilters").addEventListener("click", () => {
+    state.lib.month = ""; state.lib.year = ""; state.lib.page = 1;
+    loadLibrary();
+  });
+  $("#pagePrev").addEventListener("click", () => { if (state.lib.page > 1) { state.lib.page--; loadLibrary(); } });
+  $("#pageNext").addEventListener("click", () => { state.lib.page++; loadLibrary(); });
+}
+function stopLibraryPoll() { clearTimeout(state.lib.timer); state.lib.timer = null; }
+
+async function loadLibrary() {
+  stopLibraryPoll();
+  const L = state.lib;
+  const q = new URLSearchParams({ page: L.page, page_size: L.pageSize });
+  if (L.month) q.set("month", L.month);
+  if (L.year) q.set("year", L.year);
+  const token = ++L.token;
+  let d;
+  try { d = await getJSON(`/api/runs?${q}`); } catch (e) {
+    $("#libCount").textContent = e.message;
+    return;
+  }
+  if (token !== L.token || state.view !== "library") return;
+  const pages = Math.max(1, Math.ceil(d.total / L.pageSize));
+  if (L.page > pages) { L.page = pages; loadLibrary(); return; }
+  renderLibrary(d);
+  if (d.runs.some(r => r.status === "queued" || r.status === "running")) L.timer = setTimeout(loadLibrary, 2000);
+}
+
+function renderLibrary(d) {
+  const L = state.lib;
+  // filter controls always show the filters actually applied
+  $("#filterMonth").value = L.month;
+  const ys = $("#filterYear");
+  const years = d.years.map(String);
+  if (L.year && !years.includes(L.year)) years.push(L.year);
+  if (years.join() !== L.years.join()) {
+    ys.replaceChildren(el("option", { value: "", text: "All years" }), ...years.map(y => el("option", { value: y, text: y })));
+    L.years = years;
+  }
+  ys.value = L.year;
+  $("#clearFilters").disabled = !L.month && !L.year;
+  const filt = [L.month ? MONTHS[Number(L.month) - 1] : "", L.year].filter(Boolean).join(" ");
+  $("#libCount").textContent = `${d.total} ${d.total === 1 ? "analysis" : "analyses"}${filt ? ` created in ${filt}` : " in total"}`;
+  const pages = Math.max(1, Math.ceil(d.total / L.pageSize));
+  $("#pageInfo").textContent = `Page ${L.page} of ${pages}`;
+  $("#pagePrev").disabled = L.page <= 1;
+  $("#pageNext").disabled = L.page >= pages;
+  $(".pager").hidden = pages <= 1;
+
+  const thead = el("thead", {}, el("tr", {},
+    el("th", { text: "Name / ID" }), el("th", { text: "Created" }), el("th", { text: "Status" }), el("th", { text: "Input files" })));
+  const tbody = el("tbody");
+  for (const r of d.runs) {
+    const p = r.progress || {};
+    const statusCell = el("td", {}, statusBadge(r.status));
+    if (r.status === "running") statusCell.append(el("span", { class: "st-detail", text: `${Math.round(100 * (p.overall || 0))}%` }));
+    else if (r.status === "queued" && p.queue_position) statusCell.append(el("span", { class: "st-detail", text: `#${p.queue_position} in queue` }));
+    else if (r.status === "failed" && r.error) statusCell.title = r.error;
+    const inputs = r.inputs || {};
+    const tr = el("tr", { "data-id": r.id },
+      el("td", {}, el("a", { class: "run-link", href: `#/runs/${r.id}`, text: r.display_name }),
+        r.name ? el("div", { class: "sub-id", text: r.id }) : null),
+      el("td", { class: "nowrap", text: fmtDateTime(r.created_at) }),
+      statusCell,
+      el("td", { class: "inputs-cell", text: [inputs.pov_video, inputs.room_video, inputs.gaze_data].filter(Boolean).join(" · ") }));
+    tr.addEventListener("click", e => { if (!e.target.closest("a")) location.hash = `#/runs/${r.id}`; });
+    tbody.append(tr);
+  }
+  if (!d.runs.length) {
+    tbody.append(el("tr", {}, el("td", { colspan: 4, class: "empty",
+      text: L.month || L.year ? "No analyses were created in this period. Clear the filters to see all of them."
+        : "No analyses yet. Start one under New analysis." })));
+  }
+  $("#libTable").replaceChildren(thead, tbody);
+}
+
+/* ------------------------------------------------------------------ one run */
+function stopRunPoll() { clearTimeout(state.run.timer); state.run.timer = null; }
+
+function openRun(id) {
+  showView("run");
+  if (state.run.id !== id) {
+    state.run = { id, data: null, timer: null, filesSig: "", resultFor: null, token: 0 };
+    $("#runTitle").textContent = "Loading...";
+    $("#runMeta").replaceChildren();
+    $("#savedTo").textContent = "";
+    for (const s of ["#runProgress", "#runError", "#resultsBlock"]) $(s).hidden = true;
+    $("#origVideos").replaceChildren();
+    $("#runFiles").replaceChildren();
+    $("#dlExcel").hidden = true;
+    $("#dlVideo").hidden = true;
+    $("#cancelBtn").hidden = true;
+    buildStageList();
+  }
+  loadRun();
+}
+
+async function loadRun() {
+  stopRunPoll();
+  const R = state.run, id = R.id;
+  const token = ++R.token;
+  let d;
+  try { d = await getJSON(`/api/runs/${id}`); } catch (e) {
+    if (token !== R.token) return;
+    $("#runTitle").textContent = "Analysis not found";
+    $("#runMeta").textContent = e.message;
+    return;
+  }
+  if (token !== R.token || state.view !== "run" || R.id !== id) return;
+  R.data = d;
+  renderRunHeader(d);
+  const sig = d.files.map(f => f.id).join(",");
+  if (sig !== R.filesSig) {
+    R.filesSig = sig;
+    renderRunFiles(d);
+    renderOriginals(d);
+  }
+  const active = d.status === "queued" || d.status === "running";
+  $("#runProgress").hidden = !active;
+  $("#runError").hidden = d.status !== "failed";
+  $("#resultsBlock").hidden = d.status !== "completed" || !d.result;
+  if (active) {
+    renderProgress(d);
+    R.timer = setTimeout(loadRun, 1000);
+  } else if (d.status === "completed" && d.result && R.resultFor !== id) {
+    R.resultFor = id;
+    showResults(d.result);
+  } else if (d.status === "failed") {
+    $("#errMessage").textContent = d.error || "Unknown error.";
+    const log = d.files.find(f => f.kind === "log");
+    $("#errLog").textContent = "";
+    if (log) fetch(log.inline_url).then(r => r.text()).then(t => { if (state.run.id === id) $("#errLog").textContent = t; }).catch(() => {});
+  }
+}
+
+function renderRunHeader(d) {
+  $("#runTitle").textContent = d.display_name;
+  const meta = $("#runMeta");
+  const bits = [statusBadge(d.status), el("span", { text: `Created ${fmtDateTime(d.created_at)}` })];
+  if (d.name) bits.push(el("span", { text: `ID ${d.id}` }));
+  if (d.finished_at && d.started_at) {
+    const s = (new Date(d.finished_at) - new Date(d.started_at)) / 1000;
+    if (isFinite(s) && s >= 0) bits.push(el("span", { text: `processing time ${fmtSec(s)}` }));
+  }
+  if (d.objects && d.objects.length) bits.push(el("span", { text: `objects: ${d.objects.join(", ")}` }));
+  meta.replaceChildren(...bits.flatMap((b, i) => (i ? [el("span", { class: "dot-sep", text: "·" }), b] : [b])));
+  const byKind = Object.fromEntries(d.files.map(f => [f.kind, f]));
+  const xl = byKind.excel, rv = byKind.review_video;
+  $("#dlExcel").hidden = !xl;
+  if (xl) { $("#dlExcel").href = xl.url; $("#dlExcel").setAttribute("download", xl.name); }
+  $("#dlVideo").hidden = !rv;
+  if (rv) { $("#dlVideo").href = rv.url; $("#dlVideo").setAttribute("download", rv.name); }
+  const active = d.status === "queued" || d.status === "running";
+  const cancelling = active && d.progress && d.progress.cancelling;
+  $("#cancelBtn").hidden = !active;
+  $("#cancelBtn").disabled = !!cancelling;
+  $("#cancelBtn").textContent = cancelling ? "Cancelling..." : "Cancel analysis";
+  $("#savedTo").textContent = d.folder ? `Stored in: ${d.folder}` : "";
+}
+
+function renderRunFiles(d) {
+  const row = f => el("div", { class: "file-line" },
+    el("div", { class: "file-meta" },
+      el("div", { class: "file-label", text: f.label }),
+      el("div", { class: "file-name", text: f.name, title: f.name })),
+    el("span", { class: "file-size", text: f.size ? fmtBytes(f.size) : "" }),
+    el("a", { class: "btn-secondary small-btn", href: f.url, download: f.name, text: "Download" }));
+  const group = (title, files, empty) => el("div", { class: "file-group" },
+    el("div", { class: "sb-title", text: title }),
+    ...(files.length ? files.map(row) : [el("p", { class: "muted small", text: empty })]));
+  const inputs = d.files.filter(f => f.role === "input");
+  const outputs = d.files.filter(f => f.role === "output");
+  $("#runFiles").replaceChildren(
+    group("Inputs", inputs, "No input files were stored."),
+    group("Outputs", outputs, d.status === "completed" ? "No output files." : "The outputs appear here when the analysis has finished."));
+}
+
+function renderOriginals(d) {
+  const box = $("#origVideos");
+  const byKind = Object.fromEntries(d.files.map(f => [f.kind, f]));
+  const cells = [["pov_video", "pov_preview", "POV / eye-tracking video", "ego"], ["room_video", "room_preview", "Room video", "room"]].map(([k, pk, title, cls]) => {
+    const f = byKind[k];
+    const cell = el("div", { class: "orig-cell" }, el("div", { class: "orig-title" }, el("span", { class: `vtag-inline ${cls}`, text: cls === "ego" ? "POV" : "ROOM" }), el("span", { text: f ? f.name : title })));
+    if (!f) { cell.append(el("p", { class: "muted small", text: "Not stored." })); return cell; }
+    const video = el("video", { controls: "", preload: "metadata", playsinline: "" });
+    const msg = el("p", { class: "muted small", hidden: "" });
+    let triedPreview = false;
+    video.addEventListener("error", () => {
+      if (byKind[pk] && !triedPreview) { triedPreview = true; video.src = byKind[pk].inline_url; return; }
+      video.hidden = true;
+      msg.hidden = false;
+      msg.replaceChildren("This video format can't be played in the browser. ", el("a", { href: f.url, download: f.name, text: "Download it" }), " to watch it.");
+    });
+    video.src = f.inline_url;
+    cell.append(video, msg);
+    return cell;
+  });
+  box.replaceChildren(...cells);
 }
 
 function buildStageList() {
   const list = $("#stageList");
-  list.replaceChildren(...state.config.stages.map(s =>
+  list.replaceChildren(...(state.config.stages || []).map(s =>
     el("li", { "data-id": s.id }, el("span", { class: "dot" }), el("span", { text: s.label }), el("span", { class: "sub" }))));
 }
 
-async function pollStatus() {
-  let s;
-  try { s = await (await fetch(`/api/status/${state.jobId}`)).json(); } catch { return; }
-  renderProgress(s);
-  if (["done", "error", "cancelled"].includes(s.state)) {
-    clearInterval(state.poll);
-    state.poll = null;
-    document.title = "GazePlay Analyzer";
-    if (s.state === "done") showResults(s.result);
-    else if (s.state === "error") showError(s);
-    else { showView("setup"); updateRunButton(); }
-  }
-}
-
-function renderProgress(s) {
+function renderProgress(d) {
+  const s = d.progress || {};
+  const queued = d.status === "queued";
   const p = Math.round(100 * (s.overall || 0));
+  $("#progTitle").textContent = queued ? "Waiting in the queue..." : "Analysing this session...";
   $("#progBar").style.width = `${p}%`;
-  $("#progPct").textContent = `${p}%`;
-  document.title = `${p}% - GazePlay Analyzer`;
-  $("#progMessage").textContent = s.state === "queued" ? "Waiting for the previous analysis to finish..." : (s.message || "");
-  $("#progEta").textContent = fmtEta(s.eta_s);
-  const ids = state.config.stages.map(x => x.id);
+  $("#progPct").textContent = queued ? "" : `${p}%`;
+  $("#progMessage").textContent = s.message || "";
+  $("#progEta").textContent = queued ? "" : fmtEta(s.eta_s);
+  const ids = (state.config.stages || []).map(x => x.id);
   const cur = ids.indexOf(s.stage);
   $$("#stageList li").forEach((li, i) => {
-    li.classList.toggle("done", s.state === "done" || i < cur);
-    li.classList.toggle("active", s.state === "running" && i === cur);
+    li.classList.toggle("done", !queued && cur >= 0 && i < cur);
+    li.classList.toggle("active", !queued && i === cur);
     const sub = $(".sub", li);
     sub.textContent = (i === cur && ["room", "gaze"].includes(s.stage)) ? `${Math.round(100 * (s.stage_frac || 0))}%` : "";
   });
@@ -425,34 +674,28 @@ function renderProgress(s) {
 }
 
 async function cancelRun() {
-  if (!state.jobId) return;
-  $("#progTitle").textContent = "Cancelling...";
-  await fetch(`/api/cancel/${state.jobId}`, { method: "POST" }).catch(() => {});
-}
-
-function showError(s) {
-  $("#errMessage").textContent = s.error || "Unknown error.";
-  $("#errLog").textContent = (s.logs || []).join("\n");
-  showView("error");
+  const id = state.run.id;
+  if (!id) return;
+  $("#cancelBtn").disabled = true;
+  $("#cancelBtn").textContent = "Cancelling...";
+  await fetch(`/api/runs/${id}/cancel`, { method: "POST" }).catch(() => {});
+  loadRun();
+  pollActive();
 }
 
 async function openFolder() {
-  const r = await (await fetch(`/api/open-folder/${state.jobId}`, { method: "POST" })).json().catch(() => ({}));
-  if (!r.ok && r.path) $("#savedTo").textContent = `Results folder: ${r.path}`;
+  const id = state.run.id;
+  if (!id) return;
+  const r = await (await fetch(`/api/runs/${id}/open-folder`, { method: "POST" })).json().catch(() => ({}));
+  if (!r.ok && r.path) $("#savedTo").textContent = `Run folder: ${r.path}`;
 }
 
 /* ------------------------------------------------------------------ results */
 function showResults(r) {
   state.result = r;
-  showView("results");
   const m = r.metrics;
   $("#resultsSub").textContent =
     `${fmtSec(m.duration_s)} analysed (${m.analysed_from.slice(0, 8)} to ${m.analysed_to.slice(0, 8)}) | objects ${r.object_source}: ${r.objects.join(", ")}`;
-  $("#savedTo").textContent = `Saved automatically to: ${r.out_dir}`;
-  $("#dlExcel").href = r.downloads.excel;
-  $("#dlCsv").href = r.downloads.csv;
-  $("#dlVideo").hidden = !r.downloads.video;
-  if (r.downloads.video) $("#dlVideo").href = r.downloads.video;
 
   // warnings
   const w = $("#warnings");
@@ -495,14 +738,6 @@ function showResults(r) {
   renderTimeline();
   renderObjectTable();
   renderBouts();
-
-  if (!state.autoDownloaded && r.downloads.excel) {
-    state.autoDownloaded = true;
-    const a = el("a", { href: r.downloads.excel, download: r.file_names.excel || "" });
-    document.body.append(a);
-    a.click();
-    a.remove();
-  }
 }
 
 function colorFor(label) {
@@ -725,5 +960,6 @@ function renderBouts() {
   if (!r.bouts.length) tbody.append(el("tr", {}, el("td", { colspan: 8, text: "No play bouts detected." })));
   $("#boutTable").replaceChildren(thead, tbody);
 }
+
 
 init();

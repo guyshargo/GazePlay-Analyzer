@@ -1,14 +1,13 @@
 """Local web interface (runs on http://127.0.0.1 only; nothing leaves the computer)."""
 from __future__ import annotations
 
+import json
 import os
 import platform
 import shutil
 import subprocess
-import sys
 import threading
 import time
-import traceback
 import urllib.parse
 import uuid
 from datetime import datetime
@@ -18,10 +17,12 @@ import cv2
 import numpy as np
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
-from ..config import (APP_NAME, APP_VERSION, PRESET_DESCRIPTIONS, PRESETS, RESULTS_DIR, WORKSPACE_DIR,
-                      Settings, parse_object_list)
+from ..config import (ANALYSIS_MODE, APP_NAME, APP_VERSION, DATA_DIR, WORKSPACE_DIR, Settings,
+                      parse_object_list)
 from ..gaze_data import summarize_gaze_file
-from ..pipeline import STAGES, Cancelled, run_analysis
+from ..pipeline import STAGES
+from ..run_manager import RunManager
+from ..runs import RunStore
 from ..sync import AUDIO_SR, extract_audio, ffmpeg_exe, offset_from_envelopes, onset_envelope  # noqa: F401
 from ..video_io import probe_video
 
@@ -35,10 +36,7 @@ GAZE_EXT = {".tsv", ".csv", ".txt", ".xlsx", ".xls", ".xlsm", ".gz", ".json", ".
 UPLOAD_DIR = WORKSPACE_DIR / "uploads"
 
 UPLOADS: dict[str, dict] = {}
-JOBS: dict[str, "Job"] = {}
-_backend = None
-_backend_lock = threading.Lock()
-_run_lock = threading.Lock()
+_registry_lock = threading.Lock()
 _AUDIO: dict[str, dict] = {}        # upload id -> {"env", "wave", "duration"} (sync window)
 _THUMBS: dict[tuple, bytes] = {}
 _PROXY: dict[str, dict] = {}        # upload id -> {"state", "progress", "path", "error"}
@@ -46,42 +44,20 @@ _SYNC_JOBS: dict[str, dict] = {}    # "ego_id|room_id" -> automatic audio-sync j
 _media_locks: dict[str, threading.Lock] = {}
 
 
-class Job:
-    def __init__(self, job_id: str, out_dir: Path):
-        self.id = job_id
-        self.out_dir = out_dir
-        self.state = "queued"
-        self.progress = {"stage": None, "stage_frac": 0.0, "overall": 0.0, "message": "Waiting to start...",
-                         "eta_s": None, "logs": []}
-        self.result = None
-        self.error = None
-        self.cancel = threading.Event()
-        self.started = time.time()
-
-    def update(self, **kw):
-        self.progress.update(kw)
-
-    def to_dict(self):
-        d = {"id": self.id, "state": self.state, "error": self.error,
-             "elapsed_s": round(time.time() - self.started, 1), **self.progress}
-        d["logs"] = d.get("logs", [])[-200:]
-        if self.state == "done" and self.result:
-            d["result"] = self.result
-        return d
+_RUNS: dict[str, object] = {}
+_runs_lock = threading.Lock()
 
 
-def _get_backend():
-    global _backend
-    with _backend_lock:
-        if _backend is None:
-            if os.environ.get("GAZEPLAY_BACKEND") == "mock":  # test mode, see tests/
-                sys.path.insert(0, str(HERE.parent.parent / "tests"))
-                from tests.mock_backend import MockBackend
-                _backend = MockBackend()
-            else:
-                from ..detectors import UltralyticsBackend
-                _backend = UltralyticsBackend()
-        return _backend
+def runs() -> tuple[RunStore, RunManager]:
+    """The run history (SQLite) and the background scheduler, created and started on first use.
+    Never at import time: the worker processes import this package too."""
+    with _runs_lock:
+        if not _RUNS:
+            store = RunStore(DATA_DIR)
+            manager = RunManager(store)
+            manager.start()
+            _RUNS.update(store=store, manager=manager)
+        return _RUNS["store"], _RUNS["manager"]
 
 
 def _safe_name(name: str) -> str:
@@ -109,12 +85,12 @@ def config():
     has_ultra = importlib.util.find_spec("ultralytics") is not None
     return jsonify({
         "app": APP_NAME, "version": APP_VERSION,
-        "presets": [{"id": k, "label": k.capitalize(), "description": PRESET_DESCRIPTIONS[k],
-                     "sample_rate": v["sample_rate"]} for k, v in PRESETS.items()],
-        "defaults": Settings.from_preset("balanced").to_dict(),
+        "analysis_mode": ANALYSIS_MODE,
+        "defaults": Settings().to_dict(),
         "stages": [{"id": k, "label": label} for k, label, _ in STAGES],
         "detector_ready": has_ultra or os.environ.get("GAZEPLAY_BACKEND") == "mock",
-        "results_dir": str(RESULTS_DIR),
+        "data_dir": str(DATA_DIR),
+        "max_concurrent_runs": runs()[1].max_concurrent,
     })
 
 
@@ -193,7 +169,7 @@ def _upload_or_404(uid: str) -> dict:
 
 
 def _lock_for(uid: str) -> threading.Lock:
-    with _backend_lock:
+    with _registry_lock:
         return _media_locks.setdefault(uid, threading.Lock())
 
 
@@ -298,7 +274,7 @@ def sync_start():
     data = request.get_json(force=True, silent=True) or {}
     ego, room = _upload_or_404(data.get("ego", "")), _upload_or_404(data.get("room", ""))
     key = f"{ego['id']}|{room['id']}"
-    with _backend_lock:
+    with _registry_lock:
         if key not in _SYNC_JOBS:
             _SYNC_JOBS[key] = {"id": key, "state": "running", "step": "Starting...", "progress": 0.0,
                                "started": time.time()}
@@ -365,7 +341,7 @@ def proxy_status(uid):
 # ---------------------------------------------------------------------------
 def _settings_from_request(data: dict) -> Settings:
     adv = data.get("advanced") or {}
-    s = Settings.from_preset(data.get("preset", "balanced"))
+    s = Settings()                      # always the Accurate analysis mode
     s.objects = parse_object_list(data.get("objects", ""))
     apply_confirmed_sync(s, data.get("sync"), UPLOADS[data["ego"]]["info"], UPLOADS[data["room"]]["info"])
     s.gaze_offset_s = float(adv.get("gaze_offset_s") or 0.0)
@@ -412,91 +388,180 @@ def apply_confirmed_sync(s: Settings, sync: dict | None, ego_info: dict, room_in
         s.audio_confidence = str(sync.get("audio_confidence") or "n/a")
 
 
-def _worker(job: Job, paths: dict, settings: Settings):
-    with _run_lock:
-        if job.cancel.is_set():
-            job.state = "cancelled"
-            return
-        job.state = "running"
-        job.started = time.time()
-        try:
-            job.update(message="Loading detection models...")
-            backend = _get_backend()
-            result = run_analysis(paths["ego"], paths["room"], paths["gaze"], job.out_dir, settings,
-                                  progress_cb=job.update, cancel=job.cancel, backend=backend)
-            result["files"] = {k: v for k, v in result["files"].items() if v}
-            result["downloads"] = {k: f"/api/download/{job.id}/{k}" for k in result["files"]}
-            result["out_dir"] = str(job.out_dir)
-            result["file_names"] = {k: Path(v).name for k, v in result["files"].items()}
-            result["sync_used"] = {"offset": settings.sync_offset_s, "ego_start": settings.ego_start_s,
-                                   "ego_end": settings.ego_end_s, "room_start": settings.room_start_s,
-                                   "room_end": settings.room_end_s}
-            job.result = result
-            job.state = "done"
-        except Cancelled:
-            job.state = "cancelled"
-            job.error = "Analysis cancelled."
-        except Exception as exc:
-            traceback.print_exc()
-            job.state = "error"
-            job.error = str(exc) or exc.__class__.__name__
+INPUT_SLOTS = {"ego": "pov_video", "room": "room_video", "gaze": "gaze_data"}
+FILE_LABELS = {"pov_video": "POV / eye-tracking video", "room_video": "Room video", "gaze_data": "Gaze data",
+               "excel": "Excel report", "review_video": "Review video", "summary_json": "Summary (JSON)",
+               "log": "Analysis log", "pov_preview": "POV video (browser preview copy)",
+               "room_preview": "Room video (browser preview copy)"}
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December"]
+
+
+def _place(src: Path, dest: Path):
+    """Put an uploaded file into the run folder: a hard link when possible (instant, no extra disk
+    space, and the run keeps its copy when the upload is removed), otherwise a copy."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(src, dest)
+    except OSError:
+        shutil.copy2(src, dest)
+
+
+def _file_dict(run_id: str, f: dict) -> dict:
+    url = f"/api/runs/{run_id}/files/{f['id']}"
+    return {"id": f["id"], "role": f["role"], "kind": f["kind"], "name": f["name"], "size": f["size_bytes"],
+            "label": FILE_LABELS.get(f["kind"], f["kind"]), "url": url,
+            "inline_url": url + "?inline=1"}
+
+
+def _run_payload(run: dict, detail: bool = False) -> dict:
+    store, manager = runs()
+    out = {k: run[k] for k in ("id", "name", "display_name", "created_at", "status", "started_at",
+                               "finished_at", "error")}
+    if "inputs" in run:
+        out["inputs"] = run["inputs"]
+    if run["status"] in ("queued", "running"):
+        out["progress"] = manager.live(run["id"], run["status"])
+    if detail:
+        files = [_file_dict(run["id"], f) for f in run.get("files", [])]
+        out["files"] = files
+        params = store.params(run["id"])
+        out["objects"] = params.get("objects") or []
+        out["sync_used"] = params.get("sync_used")
+        out["folder"] = str(store.run_dir(run["id"]))
+        if run["status"] == "completed":
+            out["result"] = _load_result(run, files)
+    return out
+
+
+def _load_result(run: dict, files: list[dict]) -> dict | None:
+    """The results page data, from the run's saved summary (no re-analysis)."""
+    store, _ = runs()
+    by_kind = {f["kind"]: f for f in files}
+    if "summary_json" not in by_kind:
+        return None
+    found = store.file_path(run["id"], by_kind["summary_json"]["id"])
+    if not found:
+        return None
+    try:
+        result = json.loads(found[1].read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    keys = {"excel": "excel", "review_video": "video", "summary_json": "json"}
+    result["downloads"] = {keys[k]: by_kind[k]["url"] for k in keys if k in by_kind}
+    result["file_names"] = {keys[k]: by_kind[k]["name"] for k in keys if k in by_kind}
+    result["out_dir"] = str(store.run_dir(run["id"]) / "output")
+    result["sync_used"] = store.params(run["id"]).get("sync_used")
+    return result
 
 
 @app.post("/api/run")
 def run():
     data = request.get_json(force=True, silent=True) or {}
-    paths = {}
+    items = {}
     for kind in ("ego", "room", "gaze"):
         item = UPLOADS.get(data.get(kind, ""))
         if not item or not Path(item["path"]).exists():
             return jsonify(error=f"Please add the {'eye-tracking video' if kind == 'ego' else 'room video' if kind == 'room' else 'gaze data file'} first."), 400
-        paths[kind] = item["path"]
+        items[kind] = item
     try:
         settings = _settings_from_request(data)
     except (TypeError, ValueError) as exc:
         return jsonify(error=str(exc)), 400
-    stem = Path(UPLOADS[data["ego"]]["name"]).stem
-    out_dir = RESULTS_DIR / f"{_safe_name(stem)[:40]}_{datetime.now():%Y-%m-%d_%H%M%S}"
-    job = Job(uuid.uuid4().hex[:12], out_dir)
-    JOBS[job.id] = job
-    threading.Thread(target=_worker, args=(job, paths, settings), daemon=True).start()
-    return jsonify(job_id=job.id)
+    store, manager = runs()
+    name = str(data.get("name") or "").strip()[:120]
+    params = {
+        "settings": settings.to_dict(),
+        "objects": settings.objects,
+        "sync_used": {"offset": settings.sync_offset_s, "ego_start": settings.ego_start_s,
+                      "ego_end": settings.ego_end_s, "room_start": settings.room_start_s,
+                      "room_end": settings.room_end_s},
+    }
+    record = store.create_run(name, params)
+    run_id = record["id"]
+    try:
+        for kind, item in items.items():
+            # one subfolder per input keeps the original file names (outputs are named after them)
+            dest = store.run_dir(run_id) / "input" / {"ego": "pov", "room": "room", "gaze": "gaze"}[kind] / _safe_name(item["name"])
+            _place(Path(item["path"]), dest)
+            store.add_file(run_id, "input", INPUT_SLOTS[kind], item["name"], dest)
+            proxy = _PROXY.get(item["id"], {})
+            if kind in ("ego", "room") and proxy.get("state") == "done" and Path(proxy["path"]).exists():
+                prev = store.run_dir(run_id) / "preview" / f"{'pov' if kind == 'ego' else 'room'}_preview.mp4"
+                _place(Path(proxy["path"]), prev)
+                store.add_file(run_id, "preview", f"{'pov' if kind == 'ego' else 'room'}_preview",
+                               f"{Path(item['name']).stem}_preview.mp4", prev)
+    except OSError as exc:
+        store.set_status(run_id, "failed", f"Could not store the input files: {exc}")
+        return jsonify(error=f"Could not store the input files: {exc}"), 500
+    manager.submit(run_id)
+    return jsonify(run_id=run_id, run=_run_payload(store.get_run(run_id)))
 
 
-@app.get("/api/status/<job_id>")
-def status(job_id):
-    job = JOBS.get(job_id)
-    if not job:
-        return jsonify(error="Unknown job."), 404
-    return jsonify(job.to_dict())
+@app.get("/api/runs")
+def list_runs():
+    store, manager = runs()
+
+    def as_int(name, lo, hi):
+        v = request.args.get(name, "")
+        try:
+            v = int(v)
+        except ValueError:
+            return None
+        return v if lo <= v <= hi else None
+
+    month, year = as_int("month", 1, 12), as_int("year", 1900, 9999)
+    status = request.args.get("status") or None
+    page = as_int("page", 1, 10**6) or 1
+    page_size = as_int("page_size", 1, 200) or 25
+    items, total = store.list_runs(month=month, year=year, status=status, page=page, page_size=page_size)
+    years = store.years()
+    this_year = datetime.now().year
+    if this_year not in years:
+        years = sorted(set(years) | {this_year}, reverse=True)
+    _, active = store.list_runs(status="active", page_size=1)
+    return jsonify(runs=[_run_payload(r) for r in items], total=total, page=page, page_size=page_size,
+                   years=years, months=MONTHS, active=active,
+                   max_concurrent=manager.max_concurrent)
 
 
-@app.post("/api/cancel/<job_id>")
-def cancel(job_id):
-    job = JOBS.get(job_id)
-    if job:
-        job.cancel.set()
-    return jsonify(ok=True)
+@app.get("/api/runs/<run_id>")
+def get_run(run_id):
+    store, _ = runs()
+    run = store.get_run(run_id)
+    if not run:
+        return jsonify(error="Unknown analysis."), 404
+    return jsonify(_run_payload(run, detail=True))
 
 
-@app.get("/api/download/<job_id>/<kind>")
-def download(job_id, kind):
-    job = JOBS.get(job_id)
-    if not job or not job.result or kind not in job.result["files"]:
+@app.post("/api/runs/<run_id>/cancel")
+def cancel_run(run_id):
+    store, manager = runs()
+    if not store.get_run(run_id):
+        return jsonify(error="Unknown analysis."), 404
+    return jsonify(ok=manager.cancel(run_id))
+
+
+@app.get("/api/runs/<run_id>/files/<int:file_id>")
+def run_file(run_id, file_id):
+    store, _ = runs()
+    found = store.file_path(run_id, file_id)
+    if not found or not found[1].exists():
         abort(404)
-    path = Path(job.result["files"][kind])
-    if not path.exists():
-        abort(404)
-    inline = kind == "video" and request.args.get("inline") == "1"
-    return send_file(path, as_attachment=not inline, download_name=path.name, conditional=True)
+    rec, path = found
+    inline = request.args.get("inline") == "1"
+    mime = None
+    if inline and path.suffix.lower() in VIDEO_EXT:
+        mime = {".webm": "video/webm"}.get(path.suffix.lower(), "video/mp4")
+    return send_file(path, mimetype=mime, as_attachment=not inline, download_name=rec["name"], conditional=True)
 
 
-@app.post("/api/open-folder/<job_id>")
-def open_folder(job_id):
-    job = JOBS.get(job_id)
-    if not job:
+@app.post("/api/runs/<run_id>/open-folder")
+def open_run_folder(run_id):
+    store, _ = runs()
+    if not store.get_run(run_id):
         abort(404)
-    folder = str(job.out_dir)
+    folder = str(store.run_dir(run_id))
     try:
         if platform.system() == "Windows":
             os.startfile(folder)  # type: ignore[attr-defined]
@@ -504,7 +569,7 @@ def open_folder(job_id):
             subprocess.Popen(["open", folder])
         else:
             subprocess.Popen(["xdg-open", folder])
-        return jsonify(ok=True)
+        return jsonify(ok=True, path=folder)
     except Exception as exc:
         return jsonify(ok=False, error=str(exc), path=folder)
 

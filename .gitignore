@@ -30,6 +30,12 @@ htmlcov/
 /models/
 /workspace/
 /results/
+/data/
+
+# Test data and outputs (generated)
+tests/synthetic/
+tests/out*/
+tests/screenshots/
 
 # Local environment and secrets
 .env

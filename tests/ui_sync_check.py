@@ -4,6 +4,7 @@
     GAZEPLAY_BACKEND=mock python app.py --no-browser    # in another terminal
     python tests/ui_sync_check.py
 """
+import io
 import json
 import os
 from pathlib import Path
@@ -91,7 +92,9 @@ with sync_playwright() as p:
           "gaze data box sits below the video section")
     check(not pg.is_checked("#includePeople"), "'Count people as gaze targets' unchecked by default")
     check(pg.input_value("#childSel") == "only", "child default = 'There is only one person'")
-    check(pg.locator("text=Output").count() == 0 and pg.locator("#optReviewVideo").count() == 0, "Output section removed")
+    check(pg.locator("#setupView >> text=Output").count() == 0 and pg.locator("#optReviewVideo").count() == 0, "Output section removed")
+    check(pg.locator("#presetGroup").count() == 0 and pg.locator("text=Analysis quality").count() == 0,
+          "quality selector removed (the analysis always runs in Accurate mode)")
     pg.screenshot(path=OUT + "v0_empty.png", full_page=True)
 
     print("\n2. Upload -> automatic audio sync in the background")
@@ -197,19 +200,24 @@ with sync_playwright() as p:
         pg.locator(".chip button").first.click()
     pg.fill("#objectsInput", "ball, block, toy car"); pg.keyboard.press("Enter")
     pg.click("#runBtn")
-    pg.wait_for_selector("#resultsView:not([hidden])", timeout=240000)
+    pg.wait_for_selector("#startedNote:not([hidden])", timeout=30000)
+    check(not pg.is_disabled("#runBtn"), "Run is available again right away (the analysis runs in the background)")
+    pg.click("#startedNote a")
+    pg.wait_for_selector("#resultsBlock:not([hidden])", timeout=240000)
     sent = json.loads(run_bodies[-1])["sync"]
     check(sent == final, "request carried the confirmed settings unchanged")
     used = pg.evaluate("state.result.sync_used")
     check(abs(used["offset"] - final["offset"]) < 1e-9 and abs(used["ego_start"] - final["ego_start"]) < 1e-9
           and abs(used["ego_end"] - final["ego_end"]) < 1e-9, f"server used them: {used}")
-    csv = pg.evaluate("state.result.files.csv")
-    df = pd.read_csv(csv, keep_default_na=False)
+    xl = pg.evaluate("state.run.data.files.find(f => f.kind === 'excel').url")
+    base = os.environ.get("GAZEPLAY_URL", "http://127.0.0.1:8765/")
+    df = pd.read_excel(io.BytesIO(pg.request.get(base.rstrip("/") + xl).body()), sheet_name="Timeline", keep_default_na=False)
     diffs = (df["Room Video Time (s)"] - df["Time (s)"]).round(6).unique()
     check(len(diffs) == 1 and abs(diffs[0] - final["offset"]) < 1e-6, f"every row: room time = POV time + {final['offset']} (found {diffs})")
     check(df["Time (s)"].min() >= final["ego_start"] - 1e-6 and df["Time (s)"].max() <= final["ego_end"],
           f"rows only inside the confirmed part ({df['Time (s)'].min():.2f}-{df['Time (s)'].max():.2f})")
     print("   results tile:", pg.inner_text(".stat:nth-child(4) .detail"))
+    pg.screenshot(path=OUT + "v4_run_completed.png", full_page=True)
     check(not errors, f"no browser errors {errors}")
     b.close()
 

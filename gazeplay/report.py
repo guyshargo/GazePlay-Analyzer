@@ -28,6 +28,16 @@ LABEL_HELP = [
 ]
 
 
+# Columns kept in the analysis data (the results page and summary use some of them) but left out of
+# the Excel workbook.
+TIMELINE_EXPORT_DROP = ["Eye Movement", "Interaction Confidence", "Gaze Confidence"]
+BOUTS_EXPORT_DROP = ["Time to First Look (s)", "Gaze Data Coverage (%)", "Start (s)"]
+
+
+def export_view(df: pd.DataFrame, drop: list[str]) -> pd.DataFrame:
+    return df.drop(columns=[c for c in drop if c in df.columns])
+
+
 def _fmt_pct(v):
     return "-" if v is None else f"{v:.1f}%"
 
@@ -54,6 +64,8 @@ def summary_rows(metrics: dict) -> list[tuple[str, str]]:
 def write_excel(path: Path, timeline: pd.DataFrame, bouts: pd.DataFrame, per_object: pd.DataFrame,
                 objects_found: pd.DataFrame, metrics: dict, context: dict) -> Path:
     path = Path(path)
+    timeline = export_view(timeline, TIMELINE_EXPORT_DROP)
+    bouts = export_view(bouts, BOUTS_EXPORT_DROP)
     with pd.ExcelWriter(path, engine="xlsxwriter") as xw:
         wb = xw.book
         f_title = wb.add_format({"bold": True, "font_size": 16, "font_color": "#1d3557"})
@@ -166,11 +178,6 @@ def write_excel(path: Path, timeline: pd.DataFrame, bouts: pd.DataFrame, per_obj
         if objects_found is not None and len(objects_found):
             table(objects_found, "Objects Found")
     return path
-
-
-def write_csv(path: Path, timeline: pd.DataFrame) -> Path:
-    timeline.to_csv(path, index=False, encoding="utf-8-sig")
-    return Path(path)
 
 
 def write_json(path: Path, payload: dict) -> Path:

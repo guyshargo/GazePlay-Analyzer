@@ -1,4 +1,4 @@
-"""Settings, quality presets and object vocabularies."""
+"""Settings, models and object vocabularies."""
 from __future__ import annotations
 
 import os
@@ -83,15 +83,20 @@ DISCOVERY_SYNONYMS = {
 }
 
 # ---------------------------------------------------------------------------
-# The analysis always runs in "Accurate" mode (the former Fast / Balanced presets were removed):
-# 10 time points per second, the larger models and 800 px input. To save time, the detection
-# models run only at keyframes (see keyframes.py). Model names fall back automatically when the
-# newer YOLO26-based checkpoints are unavailable in the installed ultralytics.
+# Detection: 10 time points per second; the models run only at keyframes (keyframes.py).
+# One small model per task; all object detection runs at 640 px:
 # ---------------------------------------------------------------------------
-ANALYSIS_MODE = "Accurate"
-ACCURATE_OBJECT_MODELS = ["yoloe-26m-seg.pt", "yoloe-11m-seg.pt"]
-ACCURATE_POSE_MODELS = ["yolo26s-pose.pt", "yolo11s-pose.pt"]
-DISCOVERY_MODELS = ["yoloe-26s-seg-pf.pt", "yoloe-11s-seg-pf.pt"]
+POSE_MODEL = "yolo26s-pose.pt"              # people and body keypoints (room video)
+GENERAL_OBJECT_MODEL = "yoloe-26s-seg.pt"   # finds objects from their names (any object list)
+DISCOVERY_MODEL = "yoloe-26s-seg-pf.pt"     # suggests object names when the object list is left empty
+
+# Object detector trained on the study's own objects: a YOLO26s-seg model.
+# Put the trained weights file (Ultralytics' best.pt, renamed) in the models folder under this
+# name, or point the GAZEPLAY_OBJECT_MODEL environment variable at it. Its class names must match
+# the objects typed in the app (capitals and extra spaces are ignored). While the file is missing,
+# or when an analysis lists an object the model was not trained on, the general YOLOE model above
+# is used instead, which works with any object names.
+TRAINED_OBJECT_MODEL = os.environ.get("GAZEPLAY_OBJECT_MODEL", "gazeplay_objects_s.pt")
 
 
 @dataclass
@@ -99,13 +104,14 @@ class Settings:
     # Objects to look for. Empty list = discover automatically from the videos.
     objects: list[str] = field(default_factory=list)
 
-    # Sampling / models (Accurate mode)
+    # Sampling and models
     sample_rate: float = 10.0
-    det_imgsz: int = 800
+    object_model: str = GENERAL_OBJECT_MODEL
+    trained_object_model: str | None = TRAINED_OBJECT_MODEL     # used instead when the file exists (see above)
+    det_imgsz: int = 640                                        # object detector input size (either model)
+    pose_model: str = POSE_MODEL
     pose_imgsz: int = 800
-    object_models: list[str] = field(default_factory=lambda: list(ACCURATE_OBJECT_MODELS))
-    pose_models: list[str] = field(default_factory=lambda: list(ACCURATE_POSE_MODELS))
-    discovery_models: list[str] = field(default_factory=lambda: list(DISCOVERY_MODELS))
+    discovery_model: str = DISCOVERY_MODEL
     det_conf: float = 0.25
     pose_conf: float = 0.30
 
@@ -113,6 +119,8 @@ class Settings:
     # or at least every keyframe_max_gap_s seconds. keyframes=False runs them at every time point
     # (the previous behaviour), for comparisons.
     keyframes: bool = True
+    keyframe_min_gap_room_s: float = 0.5       # at most one detection per 0.5 s in the room video
+    keyframe_min_gap_gaze_s: float = 0.3       # ... and per 0.3 s in the eye-tracking video
     keyframe_max_gap_s: float = 1.0
     keyframe_pixel_threshold: float = 20.0     # grey-level change (0-255) that counts as "changed"
     keyframe_min_change: float = 0.001         # smallest change that triggers a detection, as a share of
@@ -155,7 +163,7 @@ class Settings:
 
     @classmethod
     def create(cls, **overrides) -> "Settings":
-        """Accurate-mode settings with the given overrides (None values are ignored)."""
+        """The analysis settings with the given overrides (None values are ignored)."""
         return cls(**{k: v for k, v in overrides.items() if v is not None})
 
     def to_dict(self) -> dict:

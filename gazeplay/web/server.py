@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
-from ..config import (ANALYSIS_MODE, APP_NAME, APP_VERSION, DATA_DIR, WORKSPACE_DIR, Settings,
+from ..config import (APP_NAME, APP_VERSION, DATA_DIR, WORKSPACE_DIR, Settings,
                       parse_object_list)
 from ..gaze_data import summarize_gaze_file
 from ..pipeline import STAGES
@@ -85,7 +85,6 @@ def config():
     has_ultra = importlib.util.find_spec("ultralytics") is not None
     return jsonify({
         "app": APP_NAME, "version": APP_VERSION,
-        "analysis_mode": ANALYSIS_MODE,
         "defaults": Settings().to_dict(),
         "stages": [{"id": k, "label": label} for k, label, _ in STAGES],
         "detector_ready": has_ultra or os.environ.get("GAZEPLAY_BACKEND") == "mock",
@@ -341,7 +340,7 @@ def proxy_status(uid):
 # ---------------------------------------------------------------------------
 def _settings_from_request(data: dict) -> Settings:
     adv = data.get("advanced") or {}
-    s = Settings()                      # always the Accurate analysis mode
+    s = Settings()
     s.objects = parse_object_list(data.get("objects", ""))
     apply_confirmed_sync(s, data.get("sync"), UPLOADS[data["ego"]]["info"], UPLOADS[data["room"]]["info"])
     s.gaze_offset_s = float(adv.get("gaze_offset_s") or 0.0)

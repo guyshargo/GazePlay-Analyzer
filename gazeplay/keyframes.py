@@ -11,7 +11,12 @@ each with its original video timestamp), but each video runs its detection model
     allowing for head movement). The threshold is a share of the whole picture, not of the watched
     area, so a small object entering counts the same in a large or a small area,
   * the gaze point moved outside the area last searched (eye-tracking video, checked by the caller),
-  * or `keyframe_max_gap_s` seconds have passed (a regular check that also catches slow changes).
+  * or `keyframe_max_gap_s` seconds have passed (a regular check that also catches slow changes),
+
+but never sooner than a minimum gap after the video's last keyframe (`keyframe_min_gap_room_s`,
+`keyframe_min_gap_gaze_s`). The minimum gaps match the smoothing: a touch shorter than 0.6 s and a
+look shorter than 0.3 s are erased by the smoothing anyway, so detecting more often than every
+0.5 s (room) and 0.3 s (eye-tracking) costs time without changing the reported results.
 
 Between keyframes the last detections are reused. The room video keeps its last result; the
 eye-tracking video checks the *current* gaze point against the last object outlines (moved with
@@ -110,9 +115,10 @@ def changed_pixels(ref: Thumb, cur: Thumb, roi=None, shift=(0.0, 0.0),
 class KeyframeSelector:
     """Decides, per time point, whether one video needs a new detection or can reuse the last one."""
 
-    def __init__(self, settings, name: str):
+    def __init__(self, settings, name: str, min_gap_s: float = 0.0):
         self.name = name
         self.enabled = bool(getattr(settings, "keyframes", True))
+        self.min_gap_s = float(min_gap_s)
         self.max_gap_s = float(getattr(settings, "keyframe_max_gap_s", 1.0))
         self.pixel_threshold = float(getattr(settings, "keyframe_pixel_threshold", 20.0))
         self.min_change = float(getattr(settings, "keyframe_min_change", 0.001))
@@ -134,12 +140,18 @@ class KeyframeSelector:
         changed, _ = changed_pixels(self.ref, thumb, roi, shift, self.pixel_threshold)
         return changed >= max(MIN_CHANGED_PX, self.min_change * thumb.img.size)
 
+    def too_soon(self, t: float) -> bool:
+        """Less than the minimum gap since this video's last detection."""
+        return self.enabled and self.t_ref is not None and t - self.t_ref < self.min_gap_s - 1e-6
+
     def reason(self, t: float, thumb: Thumb | None, roi=None, shift=(0.0, 0.0)) -> str | None:
         """Why a detection is needed at `t`, or None when the last one can be reused."""
         if not self.enabled:
             return "every time point"
         if self.ref is None or thumb is None:
             return "first detection"
+        if self.too_soon(t):
+            return None
         if t - self.t_ref >= self.max_gap_s - 1e-6:
             return "regular check"
         if self.is_changed(thumb, roi, shift):

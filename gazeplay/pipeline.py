@@ -13,7 +13,7 @@ import pandas as pd
 
 from dataclasses import replace
 
-from .config import (ANALYSIS_MODE, DEFAULT_TOYS, DISCOVERY_STOPLIST, DISCOVERY_SYNONYMS, NO_GAZE,
+from .config import (DEFAULT_TOYS, DISCOVERY_STOPLIST, DISCOVERY_SYNONYMS, NO_GAZE,
                      OUTSIDE_VIEW, PERSON_LABEL, Settings)
 from .gaze_analysis import GazeAnalyzer, GazeSample, draw_gaze, in_view, searched_area_contains
 from .gaze_data import load_gaze
@@ -27,8 +27,7 @@ from .timeline import (COL_GAZE, COL_INTER, COL_MATCH, COL_T, build_timeline, co
 from .video_io import SampledReader, probe_video
 
 STAGES = [
-    ("load", "Reading files", 0.02),
-    ("sync", "Synchronising the two videos", 0.03),
+    ("load", "Reading files", 0.05),
     ("objects", "Identifying objects in the room", 0.07),
     ("room", "Room video: what is the child playing with?", 0.46),
     ("gaze", "Eye-tracking video: what is the child looking at?", 0.37),
@@ -152,9 +151,11 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
                             f"({ego_info.duration:.0f} s). Check that the files belong together.")
         timing["load"] = time.time() - t_stage
 
-        # 2 ---------------------------------------------------------------- sync
-        prog.start("sync")
+        # synchronisation: in the app, the offset confirmed before the analysis (no work left, so no
+        # step of its own); on the command line it may still be found from the sound tracks here
         t_stage = time.time()
+        if s.sync_mode == "audio":
+            prog.update(0.6, "Synchronising the two videos from their sound tracks...")
         sync = resolve_sync(s, ego_video, room_video, prog.log)
         if sync.method != "audio" or sync.confidence != "low":
             prog.log(sync.message)
@@ -199,9 +200,13 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
             backend.log = prog.log
         backend.configure(s)
         objects_found = None
+        trained = backend.trained_classes() if hasattr(backend, "trained_classes") else []
         if s.objects:
             vocab, source = list(s.objects), "your list"
             prog.log("Objects to track (your list): " + ", ".join(vocab))
+        elif trained:
+            vocab, source = list(trained), "trained model"
+            prog.log("Objects to track (all objects of the trained model): " + ", ".join(vocab))
         else:
             prog.update(0.15, "Scanning both videos to find the objects in the room...")
             frames = []
@@ -234,7 +239,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         t_stage = time.time()
         backend.reset_tracking()
         room_an = RoomAnalyzer(backend, s)
-        room_kf = KeyframeSelector(s, "room")
+        room_kf = KeyframeSelector(s, "room", s.keyframe_min_gap_room_s)
         room_reader = SampledReader(room_video, room_info)
         room_store = FrameStore(tmp / "room.avi", s.sample_rate, room_info.width, room_info.height,
                                 "Room camera") if s.make_review_video else None
@@ -273,7 +278,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         prog.start("gaze")
         t_stage = time.time()
         gaze_an = GazeAnalyzer(backend, s)
-        gaze_kf = KeyframeSelector(s, "eye-tracking")
+        gaze_kf = KeyframeSelector(s, "eye-tracking", s.keyframe_min_gap_gaze_s)
         ego_reader = SampledReader(ego_video, ego_info)
         ego_store = FrameStore(tmp / "ego.avi", s.sample_rate, ego_info.width, ego_info.height,
                                "Eye-tracking camera") if s.make_review_video else None
@@ -299,7 +304,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
                                                                held_crop[2] + dx, held_crop[3] + dy)
                     side = (min(w, h) if crop_now is None else min(crop_now[2] - crop_now[0], crop_now[3] - crop_now[1]))
                     margin = max(s.gaze_tolerance * w, 0.15 * side)
-                    if not searched_area_contains(crop_now, g, w, h, margin):
+                    if not gaze_kf.too_soon(t) and not searched_area_contains(crop_now, g, w, h, margin):
                         reason = "gaze moved"
                 if reason is None:
                     reason = gaze_kf.reason(t, thumb, crop_now, (dx, dy))
@@ -341,7 +346,8 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
                      **room_kf.describe()},
             "gaze": {"object_calls": gaze_an.object_calls, **gaze_kf.describe()},
             "discovery_frames": 0 if s.objects else 32,
-            "rule": {"max_gap_s": s.keyframe_max_gap_s, "pixel_threshold": s.keyframe_pixel_threshold,
+            "rule": {"min_gap_room_s": s.keyframe_min_gap_room_s, "min_gap_gaze_s": s.keyframe_min_gap_gaze_s,
+                     "max_gap_s": s.keyframe_max_gap_s, "pixel_threshold": s.keyframe_pixel_threshold,
                      "min_change": s.keyframe_min_change},
         }
         detection["model_calls"] = (detection["room"]["pose_calls"] + detection["room"]["object_calls"]
@@ -430,7 +436,8 @@ def _detection_rows(d: dict | None) -> list[tuple[str, str]]:
         how = (f"Keyframes: the detectors run when the watched area changed (pixels covering at least "
                f"{100 * rule['min_change']:.2g}% of the picture changed by more than "
                f"{rule['pixel_threshold']:g} grey levels), when the gaze left the area last searched, "
-               f"and at least every {rule['max_gap_s']:g} s")
+               f"and at least every {rule['max_gap_s']:g} s; never more often than every "
+               f"{rule['min_gap_room_s']:g} s (room video) and {rule['min_gap_gaze_s']:g} s (eye-tracking video)")
     else:
         how = "At every time point (keyframes switched off)"
     return [
@@ -487,10 +494,11 @@ def _context_sections(s, ego_video, room_video, gaze_file, ego_info, room_info, 
         ],
         "Method and settings": [
             ("Objects tracked", f"{', '.join(vocab)}  ({source})"),
-            ("Analysis mode", f"{ANALYSIS_MODE}  ({s.sample_rate:g} time points per second, "
-                              f"{s.det_imgsz} px detector input)"),
-            ("Models", f"objects: {desc.get('object_model', '-')}; people/pose: {desc.get('pose_model', '-')}; "
-                       f"device: {desc.get('device', '-')}"),
+            ("Analysis settings", f"{s.sample_rate:g} time points per second, "
+                                  f"{desc.get('object_imgsz') or s.det_imgsz} px object detector input"),
+            ("Models", f"objects: {desc.get('object_model', '-')}"
+                       + (f" ({desc['object_model_kind']})" if desc.get("object_model_kind") else "")
+                       + f"; people/pose: {desc.get('pose_model', '-')}; device: {desc.get('device', '-')}"),
             ("Interaction rule", f"an object counts as 'played with' when a hand is within "
                                  f"{s.contact_distance:.2f} torso lengths of its outline"),
             ("Gaze rule", f"the object whose outline contains the gaze point, or the nearest one within "

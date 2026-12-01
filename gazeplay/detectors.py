@@ -11,10 +11,16 @@ import contextlib
 import os
 from collections import defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 from .config import MODELS_DIR
+
+
+def norm_name(name: str) -> str:
+    """'Red  Rubber Cylinder ' -> 'red rubber cylinder' (how object names are matched)."""
+    return " ".join(str(name).strip().lower().split())
 
 
 @dataclass
@@ -96,40 +102,100 @@ class UltralyticsBackend:
         self.pose_model_name = None
         self.classes: list[str] | None = None
         self._tracking_ok = True
+        # model trained on the study's own objects (config.TRAINED_OBJECT_MODEL), when its file exists
+        self.trained = None
+        self.trained_name: str | None = None
+        self._trained_ids: dict[str, int] = {}     # normalised class name -> class id
+        self._trained_checked = False
+        self.use_trained = False                   # this analysis uses the trained model
+        self._query_ids: list[int] = []
+        self._label_of: dict[int, str] = {}        # class id -> object name as typed in the app
 
     # -- setup --------------------------------------------------------------
     def configure(self, settings):
-        changed_obj = self.settings is None or settings.object_models != self.settings.object_models
-        changed_pose = self.settings is None or settings.pose_models != self.settings.pose_models
+        changed_obj = self.settings is None or settings.object_model != self.settings.object_model
+        changed_pose = self.settings is None or settings.pose_model != self.settings.pose_model
+        changed_trained = (self.settings is None or getattr(settings, "trained_object_model", None)
+                           != getattr(self.settings, "trained_object_model", None))
         self.settings = settings
         if changed_obj:
             self.obj_model, self.classes = None, None
         if changed_pose:
             self.pose_model = None
+        if changed_trained:
+            self.trained, self.trained_name, self._trained_ids = None, None, {}
+            self._trained_checked = False
+            self.use_trained = False
 
     def describe(self) -> dict:
+        trained = self.use_trained
         return {"backend": self.name, "ultralytics": self.version, "device": self.device,
-                "object_model": self.obj_model_name, "pose_model": self.pose_model_name}
+                "object_model": self.trained_name if trained else self.obj_model_name,
+                "object_imgsz": self.settings.det_imgsz,
+                "object_model_kind": "trained on the study's objects" if trained else "general (YOLOE, text prompts)",
+                "pose_model": self.pose_model_name}
 
-    def _load_first(self, cls, names, kind):
-        errors = []
+    def _trained_model(self):
+        """The trained object model, loaded once if its file exists; None otherwise."""
+        if self._trained_checked:
+            return self.trained
+        self._trained_checked = True
+        name = getattr(self.settings, "trained_object_model", None)
+        if not name:
+            return None
+        path = Path(name)
+        if not path.is_absolute():
+            path = MODELS_DIR / path
+        if not path.exists():
+            self.log(f"No trained object model at {path}; using the general YOLOE model.")
+            return None
+        try:
+            model = self._YOLO(str(path))
+            names = model.names if isinstance(model.names, dict) else dict(enumerate(model.names))
+        except Exception as exc:
+            self.log(f"Could not load the trained object model {path.name} ({exc}); using the general YOLOE model.")
+            return None
+        self.trained, self.trained_name = model, path.name
+        self._trained_ids = {norm_name(n): int(i) for i, n in names.items()}
+        self.log(f"Loaded trained object model {path.name}: {', '.join(names[i] for i in sorted(names))}")
+        return model
+
+    def trained_classes(self) -> list[str]:
+        """Object names the trained model knows (empty when there is no trained model)."""
+        m = self._trained_model()
+        if m is None:
+            return []
+        names = m.names if isinstance(m.names, dict) else dict(enumerate(m.names))
+        return [names[i] for i in sorted(names)]
+
+    def _load(self, cls, name, kind):
         with in_models_dir():
-            for n in names:
-                try:
-                    model = cls(n)
-                    self.log(f"Loaded {kind} model {n}")
-                    return model, n
-                except Exception as exc:  # try the next candidate
-                    errors.append(f"{n}: {exc}")
-        raise RuntimeError(
-            f"Could not load a {kind} model ({'; '.join(errors)}). The first run needs an internet "
-            f"connection to download the models (they are then cached in the 'models' folder).")
+            try:
+                model = cls(name)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Could not load the {kind} model {name} ({exc}). The first run needs an internet "
+                    f"connection to download the models (they are then cached in the 'models' folder).") from exc
+        self.log(f"Loaded {kind} model {name}")
+        return model, name
 
     def prepare_objects(self, labels: list[str]):
-        if self.obj_model is None:
-            self.obj_model, self.obj_model_name = self._load_first(
-                self._YOLOE, self.settings.object_models, "object detection")
         labels = [lab for lab in labels if lab.strip()]
+        if self._trained_model() is not None:
+            unknown = [lab for lab in labels if norm_name(lab) not in self._trained_ids]
+            if not unknown:
+                self.use_trained = True
+                self._query_ids = [self._trained_ids[norm_name(lab)] for lab in labels]
+                self._label_of = {self._trained_ids[norm_name(lab)]: lab for lab in labels}
+                self.log(f"Object detection: trained model {self.trained_name} at "
+                         f"{self.settings.det_imgsz} px")
+                return
+            self.log(f"The trained object model does not know: {', '.join(unknown)}. "
+                     f"This analysis uses the general YOLOE model instead.")
+        self.use_trained = False
+        if self.obj_model is None:
+            self.obj_model, self.obj_model_name = self._load(
+                self._YOLOE, self.settings.object_model, "object detection")
         if labels == self.classes:
             return
         with in_models_dir():
@@ -150,11 +216,18 @@ class UltralyticsBackend:
         return (lambda i: names.get(int(i), str(i))) if isinstance(names, dict) else (lambda i: names[int(i)])
 
     def detect_objects(self, image: np.ndarray, imgsz: int) -> list[Detection]:
-        res = self.obj_model.predict(image, imgsz=imgsz, conf=self.settings.det_conf,
-                                     verbose=False, device=self.device)[0]
+        if self.use_trained:
+            # only the objects of this analysis, named as typed in the app
+            res = self.trained.predict(image, imgsz=imgsz, conf=self.settings.det_conf,
+                                       classes=self._query_ids, verbose=False, device=self.device)[0]
+            model_name = self._names(res)
+            name_of = lambda i: self._label_of.get(int(i), model_name(i))  # noqa: E731
+        else:
+            res = self.obj_model.predict(image, imgsz=imgsz, conf=self.settings.det_conf,
+                                         verbose=False, device=self.device)[0]
+            name_of = self._names(res)
         if res.boxes is None or len(res.boxes) == 0:
             return []
-        name_of = self._names(res)
         xyxy = res.boxes.xyxy.cpu().numpy().astype(np.float32)
         conf = res.boxes.conf.cpu().numpy()
         cls = res.boxes.cls.cpu().numpy()
@@ -169,8 +242,8 @@ class UltralyticsBackend:
 
     def detect_people(self, image: np.ndarray, imgsz: int) -> list[Person]:
         if self.pose_model is None:
-            self.pose_model, self.pose_model_name = self._load_first(
-                self._YOLO, self.settings.pose_models, "pose")
+            self.pose_model, self.pose_model_name = self._load(
+                self._YOLO, self.settings.pose_model, "pose")
             self._tracking_ok = True
         kwargs = dict(imgsz=imgsz, conf=self.settings.pose_conf, verbose=False, device=self.device)
         res = None
@@ -194,8 +267,7 @@ class UltralyticsBackend:
         return [Person(int(ids[i]), float(confs[i]), boxes[i], xy[i], kc[i]) for i in range(len(boxes))]
 
     def discover_objects(self, images: list[np.ndarray], imgsz: int = 640) -> dict:
-        model, name = self._load_first(self._YOLOE, self.settings.discovery_models,
-                                       "prompt-free discovery")
+        model, name = self._load(self._YOLOE, self.settings.discovery_model, "prompt-free discovery")
         stats = defaultdict(lambda: {"frames": 0, "conf": [], "area": []})
         for img in images:
             res = model.predict(img, imgsz=imgsz, conf=0.30, verbose=False, device=self.device)[0]

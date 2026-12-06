@@ -119,8 +119,8 @@ class Settings:
     # or at least every keyframe_max_gap_s seconds. keyframes=False runs them at every time point
     # (the previous behaviour), for comparisons.
     keyframes: bool = True
-    keyframe_min_gap_room_s: float = 0.5       # at most one detection per 0.5 s in the room video
-    keyframe_min_gap_gaze_s: float = 0.3       # ... and per 0.3 s in the eye-tracking video
+    keyframe_min_gap_room_s: float = 0.1       # at most one detection per 0.1 s in the room video
+    keyframe_min_gap_gaze_s: float = 0.1       # ... and per 0.1 s in the eye-tracking video
     keyframe_max_gap_s: float = 1.0
     keyframe_pixel_threshold: float = 20.0     # grey-level change (0-255) that counts as "changed"
     keyframe_min_change: float = 0.001         # smallest change that triggers a detection, as a share of

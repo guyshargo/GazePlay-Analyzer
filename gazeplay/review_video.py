@@ -24,7 +24,9 @@ class FrameStore:
         self.title = title
         self.count = 0
 
-    def add(self, img: np.ndarray | None, note: str | None = None):
+    def add(self, img: np.ndarray | None, note: str | None = None, detected: bool | None = None):
+        """detected: True = the detector ran on this frame (filled dot next to the title),
+        False = the last detection was reused (hollow dot), None = no dot."""
         if img is None:
             frame = np.full((self.size[1], self.size[0], 3), 40, np.uint8)
             cv2.putText(frame, note or "no frame", (20, self.size[1] // 2), cv2.FONT_HERSHEY_SIMPLEX,
@@ -32,8 +34,10 @@ class FrameStore:
         else:
             frame = cv2.resize(img, self.size, interpolation=cv2.INTER_AREA)
         (tw, _), _ = cv2.getTextSize(self.title, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-        cv2.rectangle(frame, (0, 0), (tw + 16, 26), (30, 30, 30), -1)
+        cv2.rectangle(frame, (0, 0), (tw + 16 + (22 if detected is not None else 0), 26), (30, 30, 30), -1)
         cv2.putText(frame, self.title, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        if detected is not None:
+            cv2.circle(frame, (tw + 22, 13), 5, (80, 200, 80), -1 if detected else 1, cv2.LINE_AA)
         self.writer.write(frame)
         self.count += 1
 

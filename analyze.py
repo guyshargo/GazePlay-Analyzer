@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from gazeplay.config import PRESETS, RESULTS_DIR, Settings, parse_object_list  # noqa: E402
+from gazeplay.config import RESULTS_DIR, Settings, parse_object_list  # noqa: E402
 from gazeplay.pipeline import STAGES, run_analysis  # noqa: E402
 
 STAGE_NAMES = {k: label for k, label, _ in STAGES}
@@ -37,7 +37,9 @@ def console_progress():
 
 
 def build_settings(args, objects=None, offset=None) -> Settings:
-    s = Settings.from_preset(args.preset)
+    s = Settings.create(keyframes=not args.every_time_point, keyframe_max_gap_s=args.keyframe_max_gap,
+                        keyframe_pixel_threshold=args.keyframe_threshold,
+                        keyframe_min_change=args.keyframe_min_change)
     s.objects = parse_object_list(objects if objects is not None else args.objects)
     if offset not in (None, ""):
         s.sync_mode, s.manual_offset_s = "manual", float(offset)
@@ -45,8 +47,14 @@ def build_settings(args, objects=None, offset=None) -> Settings:
         s.sync_mode, s.manual_offset_s = "manual", float(args.offset)
     elif args.no_sync:
         s.sync_mode = "none"
+    if args.ego_start is not None and args.room_start is not None:
+        s.sync_mode = "segments"
+        s.ego_start_s, s.room_start_s = args.ego_start, args.room_start
+        s.ego_end_s, s.room_end_s = args.ego_end, args.room_end
+    elif any(v is not None for v in (args.ego_start, args.room_start, args.ego_end, args.room_end)):
+        raise SystemExit("--ego-start and --room-start must be given together")
     s.make_review_video = not args.no_video
-    s.include_people = not args.no_people
+    s.include_people = args.include_people
     s.fixations_only = args.fixations_only
     if args.max_seconds:
         s.max_duration_s = args.max_seconds
@@ -62,6 +70,10 @@ def run_one(ego, room, gaze, out, settings, backend=None):
           f"({res['sync']['confidence']}).")
     print(f"  Playing with objects: {m['playing_time_s']:.1f} s | looking at the played object: "
           f"{m['looking_at_played_pct'] if m['looking_at_played_pct'] is not None else '-'}%")
+    d = res.get("detection") or {}
+    if d:
+        print(f"  Detector calls: {d['model_calls']} for {d['time_points']} time points "
+              f"({'keyframes' if d['keyframes_enabled'] else 'every time point'}).")
     for w in res["warnings"]:
         print("  ! " + w)
     print(f"  Excel: {res['files']['excel']}")
@@ -75,15 +87,31 @@ def main():
     ap.add_argument("--gaze", help="Tobii Pro Lab gaze export (.tsv/.csv/.xlsx)")
     ap.add_argument("--manifest", help="CSV/Excel with columns ego, room, gaze [, objects, offset, out]")
     ap.add_argument("--objects", default="", help='comma-separated objects, e.g. "red ball, teddy bear"')
-    ap.add_argument("--preset", default="balanced", choices=list(PRESETS))
+    ap.add_argument("--preset", help=argparse.SUPPRESS)   # removed: the analysis always runs in Accurate mode
+    ap.add_argument("--every-time-point", action="store_true",
+                    help="run the detectors at every time point instead of only at keyframes "
+                         "(the previous workflow; slower, for comparisons)")
+    ap.add_argument("--keyframe-max-gap", type=float, help="longest time between detections in s (default 1.0)")
+    ap.add_argument("--keyframe-threshold", type=float,
+                    help="grey-level change (0-255) that counts as a changed pixel (default 20)")
+    ap.add_argument("--keyframe-min-change", type=float,
+                    help="smallest change that triggers a detection, as a share of the whole picture "
+                         "(default 0.001 = 0.1%%)")
     ap.add_argument("--offset", type=float, help="manual sync offset in s (room time - glasses time)")
     ap.add_argument("--no-sync", action="store_true", help="videos are already synchronised")
+    ap.add_argument("--ego-start", type=float, help="segment start in the eye-tracking video (s); "
+                    "with --room-start this sets the sync: both starts are the same moment")
+    ap.add_argument("--ego-end", type=float, help="segment end in the eye-tracking video (s)")
+    ap.add_argument("--room-start", type=float, help="segment start in the room video (s)")
+    ap.add_argument("--room-end", type=float, help="segment end in the room video (s)")
     ap.add_argument("--no-video", action="store_true", help="skip the review video")
-    ap.add_argument("--no-people", action="store_true", help="do not count people as gaze targets")
+    ap.add_argument("--include-people", action="store_true", help="count people (e.g. a parent's face) as gaze targets")
     ap.add_argument("--fixations-only", action="store_true")
     ap.add_argument("--max-seconds", type=float, help="analyse only the first N seconds")
     ap.add_argument("--out", help="output folder")
     args = ap.parse_args()
+    if args.preset:
+        print("Note: --preset is no longer used; the analysis always runs in Accurate mode.")
 
     if args.manifest:
         import pandas as pd

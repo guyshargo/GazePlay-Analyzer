@@ -35,6 +35,12 @@ if errorlevel 1 goto fail
 echo ok> ".venv\installed.ok"
 
 :run
+rem Installations from before the Accurate-only change: fetch the larger models once (needs internet).
+if not exist "models\accurate.ok" (
+  echo  Downloading the Accurate-mode detection models - one time, needs internet...
+  ".venv\Scripts\python.exe" setup_models.py
+  if errorlevel 1 echo  Could not download the models now; the first analysis will try again.
+)
 ".venv\Scripts\python.exe" app.py
 if errorlevel 1 pause
 goto :eof

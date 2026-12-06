@@ -5,8 +5,8 @@ from collections import Counter
 
 import pandas as pd
 
-from .config import (CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE, MULTI_SEP, NO_GAZE, NO_OBJECT,
-                     NON_OBJECT_INTERACTION)
+from .config import (CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE, MULTI_SEP, NO_GAZE, NON_OBJECT_GAZE,
+                     NON_OBJECT_INTERACTION, OUTSIDE_VIEW)
 
 COL_TS = "Timestamp"
 COL_INTER = "Interacted Object"
@@ -23,6 +23,15 @@ def fmt_ts(t: float) -> str:
     m, rem = divmod(rem, 60_000)
     s, ms = divmod(rem, 1000)
     return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
+
+
+def row_durations(times, dt: float) -> list[float]:
+    """Elapsed time each row stands for: from its own timestamp to the next row's (the last row: one
+    sample interval). Durations always come from the real timestamps, never from counting rows."""
+    t = [float(x) for x in times]
+    if not t:
+        return []
+    return [round(t[i + 1] - t[i], 6) for i in range(len(t) - 1)] + [float(dt)]
 
 
 def mode_filter(labels: list[str], win: int) -> list[str]:
@@ -47,7 +56,7 @@ def interaction_objects(label: str) -> list[str]:
 
 def match_status(inter: str, gaze: str) -> str:
     objs = interaction_objects(inter)
-    if not objs or gaze == NO_GAZE:
+    if not objs or gaze in (NO_GAZE, OUTSIDE_VIEW):  # unknown: we cannot see what was looked at
         return "n/a"
     return "Yes" if gaze in objs else "No"
 
@@ -82,13 +91,15 @@ def build_timeline(times, room_samples, gaze_samples, offset_s: float, settings)
 
 
 def segments(values: list[str], times: list[float], dt: float) -> list[dict]:
-    """Run-length encode a label sequence -> [{start, end, label}]."""
+    """Run-length encode a label sequence -> [{start, end, label}] (each row lasts until the next)."""
     out = []
+    dur = row_durations(times, dt)
     for i, v in enumerate(values):
-        if out and out[-1]["label"] == v and abs(out[-1]["end"] - times[i]) < 1.5 * dt:
-            out[-1]["end"] = round(times[i] + dt, 3)
+        end = round(times[i] + dur[i], 3)
+        if out and out[-1]["label"] == v and abs(out[-1]["end"] - times[i]) < 0.5 * dt:
+            out[-1]["end"] = end
         else:
-            out.append({"start": round(times[i], 3), "end": round(times[i] + dt, 3), "label": v})
+            out.append({"start": round(times[i], 3), "end": end, "label": v})
     return out
 
 
@@ -96,6 +107,7 @@ def play_bouts(df: pd.DataFrame, dt: float) -> pd.DataFrame:
     labels = df[COL_INTER].tolist()
     gazes = df[COL_GAZE].tolist()
     times = df[COL_T].tolist()
+    dur = row_durations(times, dt)
     bouts, start = [], None
     for i in range(len(labels) + 1):
         cur = labels[i] if i < len(labels) else None
@@ -108,22 +120,28 @@ def play_bouts(df: pd.DataFrame, dt: float) -> pd.DataFrame:
     rows = []
     for n, (a, b) in enumerate(bouts, 1):
         objs = interaction_objects(labels[a])
-        g = gazes[a: b + 1]
-        valid = [x for x in g if x != NO_GAZE]
-        looking = [x for x in valid if x in objs]
-        first = next((times[a + j] - times[a] for j, x in enumerate(g) if x in objs), None)
-        others = Counter(x for x in valid if x not in objs)
-        other_txt = ", ".join(f"{k} ({100 * v / len(valid):.0f}%)" for k, v in others.most_common(3)) if valid else ""
+        idx = range(a, b + 1)
+        valid = [i for i in idx if gazes[i] not in (NO_GAZE, OUTSIDE_VIEW)]
+        looking = [i for i in valid if gazes[i] in objs]
+        t_valid = sum(dur[i] for i in valid)
+        t_look = sum(dur[i] for i in looking)
+        first = next((times[i] - times[a] for i in idx if gazes[i] in objs), None)
+        others = Counter()
+        for i in valid:
+            if gazes[i] not in objs:
+                others[gazes[i]] += dur[i]
+        other_txt = ", ".join(f"{k} ({100 * v / t_valid:.0f}%)" for k, v in others.most_common(3)) if t_valid else ""
+        end = times[b] + dur[b]
         rows.append({
             "Bout": n,
             "Start": fmt_ts(times[a]),
-            "End": fmt_ts(times[b] + dt),
-            "Duration (s)": round((b - a + 1) * dt, 2),
+            "End": fmt_ts(end),
+            "Duration (s)": round(end - times[a], 2),
             "Object(s) Played With": labels[a],
-            "% Time Looking at It": round(100 * len(looking) / len(valid), 1) if valid else None,
+            "% Time Looking at It": round(100 * t_look / t_valid, 1) if t_valid else None,
             "Looked at It?": "Yes" if looking else ("No" if valid else "n/a"),
             "Time to First Look (s)": None if first is None else round(first, 2),
-            "Gaze Data Coverage (%)": round(100 * len(valid) / len(g), 1),
+            "Gaze Data Coverage (%)": round(100 * t_valid / (end - times[a]), 1),  # gaze inside the camera view
             "Other Things Looked At": other_txt,
             "Start (s)": round(times[a], 3),
         })
@@ -137,10 +155,12 @@ def per_object_stats(df: pd.DataFrame, bouts: pd.DataFrame, dt: float, vocabular
                      room_samples, gaze_samples) -> pd.DataFrame:
     inter_sets = [set(interaction_objects(x)) for x in df[COL_INTER]]
     gazes = df[COL_GAZE].tolist()
+    dur = row_durations(df[COL_T].tolist(), dt)
+    total = sum(dur)
     seen = [lab for lab in vocabulary]
     for s in inter_sets:
         seen += [x for x in s if x not in seen]
-    seen += [g for g in dict.fromkeys(gazes) if g not in seen and g not in (NO_GAZE, NO_OBJECT)]
+    seen += [g for g in dict.fromkeys(gazes) if g not in seen and g not in NON_OBJECT_GAZE]
     n = max(1, len(df))
     room_det = Counter()
     for s in room_samples:
@@ -158,17 +178,20 @@ def per_object_stats(df: pd.DataFrame, bouts: pd.DataFrame, dt: float, vocabular
     rows = []
     for lab in seen:
         play = [i for i, s in enumerate(inter_sets) if lab in s]
-        play_valid = [i for i in play if gazes[i] != NO_GAZE]
+        play_valid = [i for i in play if gazes[i] not in (NO_GAZE, OUTSIDE_VIEW)]
         look_play = [i for i in play_valid if gazes[i] == lab]
-        gaze_n = sum(1 for g in gazes if g == lab)
+        t_play = sum(dur[i] for i in play)
+        t_play_valid = sum(dur[i] for i in play_valid)
+        t_look_play = sum(dur[i] for i in look_play)
+        t_gaze = sum(d for g, d in zip(gazes, dur) if g == lab)
         rows.append({
             "Object": lab,
-            "Play Time (s)": round(len(play) * dt, 1),
+            "Play Time (s)": round(t_play, 1),
             "Play Bouts": bout_counts.get(lab, 0),
-            "Looking-While-Playing Time (s)": round(len(look_play) * dt, 1),
-            "% of Play Time Looking at It": round(100 * len(look_play) / len(play_valid), 1) if play_valid else None,
-            "Total Gaze Time (s)": round(gaze_n * dt, 1),
-            "% of Session Gazed": round(100 * gaze_n / n, 1),
+            "Looking-While-Playing Time (s)": round(t_look_play, 1),
+            "% of Play Time Looking at It": round(100 * t_look_play / t_play_valid, 1) if t_play_valid else None,
+            "Total Gaze Time (s)": round(t_gaze, 1),
+            "% of Session Gazed": round(100 * t_gaze / total, 1) if total else 0.0,
             "Detected in Room Video (% samples)": round(100 * room_det.get(lab, 0) / n, 1),
             "Detected Around Gaze (% samples)": round(100 * gaze_det.get(lab, 0) / n_gaze_frames, 1),
         })
@@ -182,29 +205,45 @@ def summary_metrics(df: pd.DataFrame, bouts: pd.DataFrame, dt: float) -> dict:
     n = len(df)
     inter = df[COL_INTER].tolist()
     gaze = df[COL_GAZE].tolist()
-    child_vis = sum(1 for x in inter if x != CHILD_NOT_VISIBLE)
-    hands_vis = sum(1 for x in inter if x not in (CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE))
-    playing = [i for i, x in enumerate(inter) if interaction_objects(x)]
-    playing_valid = [i for i in playing if gaze[i] != NO_GAZE]
-    yes = sum(1 for i in playing_valid if gaze[i] in interaction_objects(inter[i]))
-    gaze_valid = sum(1 for g in gaze if g != NO_GAZE)
-    on_obj = sum(1 for g in gaze if g not in (NO_GAZE, NO_OBJECT))
-    play_counter = Counter(o for i in playing for o in interaction_objects(inter[i]))
-    gaze_counter = Counter(g for g in gaze if g not in (NO_GAZE, NO_OBJECT))
+    times = df[COL_T].tolist()
+    dur = row_durations(times, dt)
+    total = sum(dur)
+
+    def span(pred) -> float:   # elapsed time of the rows where pred(i) holds
+        return sum(dur[i] for i in range(n) if pred(i))
+
+    playing = {i for i, x in enumerate(inter) if interaction_objects(x)}
+    playing_valid = {i for i in playing if gaze[i] not in (NO_GAZE, OUTSIDE_VIEW)}
+    child_vis = span(lambda i: inter[i] != CHILD_NOT_VISIBLE)
+    hands_vis = span(lambda i: inter[i] not in (CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE))
+    t_playing = span(lambda i: i in playing)
+    t_playing_valid = span(lambda i: i in playing_valid)
+    yes = span(lambda i: i in playing_valid and gaze[i] in interaction_objects(inter[i]))
+    gaze_valid = span(lambda i: gaze[i] != NO_GAZE)
+    on_obj = span(lambda i: gaze[i] not in NON_OBJECT_GAZE)
+    outside = span(lambda i: gaze[i] == OUTSIDE_VIEW)
+    play_counter = Counter()
+    gaze_counter = Counter()
+    for i in range(n):
+        for o in interaction_objects(inter[i]):
+            play_counter[o] += dur[i]
+        if gaze[i] not in NON_OBJECT_GAZE:
+            gaze_counter[gaze[i]] += dur[i]
     pct = lambda a, b: round(100.0 * a / b, 1) if b else None  # noqa: E731
     return {
-        "analysed_from": fmt_ts(df[COL_T].iloc[0]) if n else "",
-        "analysed_to": fmt_ts(df[COL_T].iloc[-1] + dt) if n else "",
-        "duration_s": round(n * dt, 1),
+        "analysed_from": fmt_ts(times[0]) if n else "",
+        "analysed_to": fmt_ts(times[-1] + dur[-1]) if n else "",
+        "duration_s": round(total, 1),
         "samples": n,
-        "child_visible_pct": pct(child_vis, n),
-        "hands_visible_pct": pct(hands_vis, n),
-        "playing_time_s": round(len(playing) * dt, 1),
-        "playing_pct": pct(len(playing), n),
-        "gaze_valid_pct": pct(gaze_valid, n),
+        "child_visible_pct": pct(child_vis, total),
+        "hands_visible_pct": pct(hands_vis, total),
+        "playing_time_s": round(t_playing, 1),
+        "playing_pct": pct(t_playing, total),
+        "gaze_valid_pct": pct(gaze_valid, total),
         "gaze_on_object_pct": pct(on_obj, gaze_valid),
-        "looking_at_played_pct": pct(yes, len(playing_valid)),
-        "looking_at_played_time_s": round(yes * dt, 1),
+        "gaze_outside_view_pct": pct(outside, gaze_valid),
+        "looking_at_played_pct": pct(yes, t_playing_valid),
+        "looking_at_played_time_s": round(yes, 1),
         "play_bouts": int(len(bouts)),
         "mean_bout_s": round(float(bouts["Duration (s)"].mean()), 2) if len(bouts) else None,
         "bouts_with_look_pct": pct(int((bouts["Looked at It?"] == "Yes").sum()), int((bouts["Looked at It?"] != "n/a").sum())) if len(bouts) else None,

@@ -1,15 +1,19 @@
-"""Settings, quality presets and object vocabularies."""
+"""Settings, models and object vocabularies."""
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_NAME = "GazePlay Analyzer"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = APP_DIR / "models"
 WORKSPACE_DIR = APP_DIR / "workspace"
-RESULTS_DIR = APP_DIR / "results"
+RESULTS_DIR = APP_DIR / "results"          # command-line runs (the app keeps its runs in DATA_DIR)
+# Run history: SQLite database + one folder per run. Point GAZEPLAY_DATA_DIR at persistent storage
+# (e.g. a Docker volume) to keep the history when the application is reinstalled or replaced.
+DATA_DIR = Path(os.environ.get("GAZEPLAY_DATA_DIR") or APP_DIR / "data").resolve()
 
 # ---------------------------------------------------------------------------
 # Labels written to the output file
@@ -19,11 +23,12 @@ CHILD_NOT_VISIBLE = "Child not visible"  # no child found in room video
 HANDS_NOT_VISIBLE = "Hands not visible"  # child found, wrists occluded
 NO_GAZE = "No gaze data"                 # blink / tracking loss / no sample
 NO_OBJECT = "No object"                  # valid gaze, but not on a known object
+OUTSIDE_VIEW = "Outside camera view"     # valid gaze outside the scene camera (e.g. looking down at the lap)
 PERSON_LABEL = "person"
 MULTI_SEP = " + "                        # joins several objects held at once
 
 NON_OBJECT_INTERACTION = {NO_INTERACTION, CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE}
-NON_OBJECT_GAZE = {NO_GAZE, NO_OBJECT}
+NON_OBJECT_GAZE = {NO_GAZE, NO_OBJECT, OUTSIDE_VIEW}
 
 # Used only when the object list is left empty AND automatic discovery fails.
 DEFAULT_TOYS = [
@@ -78,57 +83,65 @@ DISCOVERY_SYNONYMS = {
 }
 
 # ---------------------------------------------------------------------------
-# Quality presets (CPU friendly). Model names fall back automatically when the
-# newer YOLO26-based checkpoints are unavailable in the installed ultralytics.
+# Detection: 10 time points per second; the models run only at keyframes (keyframes.py).
+# One small model per task; all object detection runs at 640 px:
 # ---------------------------------------------------------------------------
-PRESETS = {
-    "fast": dict(
-        sample_rate=3.0, det_imgsz=512, pose_imgsz=512,
-        object_models=["yoloe-26s-seg.pt", "yoloe-11s-seg.pt"],
-        pose_models=["yolo26n-pose.pt", "yolo11n-pose.pt"],
-    ),
-    "balanced": dict(
-        sample_rate=5.0, det_imgsz=640, pose_imgsz=640,
-        object_models=["yoloe-26s-seg.pt", "yoloe-11s-seg.pt"],
-        pose_models=["yolo26n-pose.pt", "yolo11n-pose.pt"],
-    ),
-    "accurate": dict(
-        sample_rate=10.0, det_imgsz=800, pose_imgsz=800,
-        object_models=["yoloe-26m-seg.pt", "yoloe-11m-seg.pt"],
-        pose_models=["yolo26s-pose.pt", "yolo11s-pose.pt"],
-    ),
-}
+POSE_MODEL = "yolo26s-pose.pt"              # people and body keypoints (room video)
+GENERAL_OBJECT_MODEL = "yoloe-26s-seg.pt"   # finds objects from their names (any object list)
+DISCOVERY_MODEL = "yoloe-26s-seg-pf.pt"     # suggests object names when the object list is left empty
 
-PRESET_DESCRIPTIONS = {
-    "fast": "3 samples/s - quickest, good for a first look",
-    "balanced": "5 samples/s - recommended",
-    "accurate": "10 samples/s, larger models - slowest",
-}
+# Object detector trained on the study's own objects: a YOLO26s-seg model.
+# Put the trained weights file (Ultralytics' best.pt, renamed) in the models folder under this
+# name, or point the GAZEPLAY_OBJECT_MODEL environment variable at it. Its class names must match
+# the objects typed in the app (capitals and extra spaces are ignored). While the file is missing,
+# or when an analysis lists an object the model was not trained on, the general YOLOE model above
+# is used instead, which works with any object names.
+TRAINED_OBJECT_MODEL = os.environ.get("GAZEPLAY_OBJECT_MODEL", "gazeplay_objects_s.pt")
 
 
 @dataclass
 class Settings:
-    preset: str = "balanced"
     # Objects to look for. Empty list = discover automatically from the videos.
     objects: list[str] = field(default_factory=list)
 
-    # Sampling / models (filled from the preset)
-    sample_rate: float = 5.0
-    det_imgsz: int = 640
-    pose_imgsz: int = 640
-    object_models: list[str] = field(default_factory=lambda: list(PRESETS["balanced"]["object_models"]))
-    pose_models: list[str] = field(default_factory=lambda: list(PRESETS["balanced"]["pose_models"]))
-    discovery_models: list[str] = field(default_factory=lambda: ["yoloe-26s-seg-pf.pt", "yoloe-11s-seg-pf.pt"])
+    # Sampling and models
+    sample_rate: float = 10.0
+    object_model: str = GENERAL_OBJECT_MODEL
+    trained_object_model: str | None = TRAINED_OBJECT_MODEL     # used instead when the file exists (see above)
+    det_imgsz: int = 640                                        # object detector input size (either model)
+    pose_model: str = POSE_MODEL
+    pose_imgsz: int = 800
+    discovery_model: str = DISCOVERY_MODEL
     det_conf: float = 0.25
     pose_conf: float = 0.30
 
+    # Keyframes (keyframes.py): the models run only where the picture or the gaze point changed,
+    # or at least every keyframe_max_gap_s seconds. keyframes=False runs them at every time point
+    # (the previous behaviour), for comparisons.
+    keyframes: bool = True
+    keyframe_min_gap_room_s: float = 0.1       # at most one detection per 0.1 s in the room video
+    keyframe_min_gap_gaze_s: float = 0.1       # ... and per 0.1 s in the eye-tracking video
+    keyframe_max_gap_s: float = 1.0
+    keyframe_pixel_threshold: float = 20.0     # grey-level change (0-255) that counts as "changed"
+    keyframe_min_change: float = 0.001         # smallest change that triggers a detection, as a share of
+                                               # the whole picture (0.1 % ~ a 30x30 px object at 1280x720)
+
     # Synchronisation
-    sync_mode: str = "audio"        # "audio" | "manual" | "none"
+    sync_mode: str = "audio"        # "audio" | "manual" | "none" | "segments"
     manual_offset_s: float = 0.0    # room-video time at which the eye-tracking video starts
     gaze_offset_s: float = 0.0      # added to gaze timestamps
+    # Segments chosen in the sync window (sync_mode="segments"), each on its own video's clock.
+    # The two start points mark the same moment, so offset = room_start_s - ego_start_s.
+    ego_start_s: float | None = None
+    ego_end_s: float | None = None
+    room_start_s: float | None = None
+    room_end_s: float | None = None
+    sync_offset_s: float | None = None     # the offset the user confirmed (room = ego + offset)
+    audio_offset_s: float | None = None    # what the automatic audio sync found (for the report)
+    audio_confidence: str | None = None
 
     # Interaction (room video)
-    child_selection: str = "smallest"   # "smallest" | "largest" | "only"
+    child_selection: str = "only"       # "only" | "smallest" | "largest"
     contact_distance: float = 0.30      # hand-object distance, in child torso lengths
     room_crop: bool = True              # detect objects in a zoomed crop around the child
 
@@ -136,7 +149,7 @@ class Settings:
     gaze_tolerance: float = 0.02        # fraction of frame width (~1.5 deg of visual angle)
     gaze_window_s: float = 0.05         # +/- window for averaging gaze samples
     fixations_only: bool = False
-    include_people: bool = True         # "person" can be a gaze target (e.g. parent's face)
+    include_people: bool = False        # "person" can be a gaze target (e.g. parent's face)
     gaze_crop: bool = True              # detect objects in a zoomed crop around the gaze point
     gaze_crop_frac: float = 0.67        # crop side, fraction of the shorter frame side
 
@@ -149,13 +162,9 @@ class Settings:
     max_duration_s: float | None = None  # analyse only the first N seconds (testing)
 
     @classmethod
-    def from_preset(cls, preset: str = "balanced", **overrides) -> "Settings":
-        preset = preset if preset in PRESETS else "balanced"
-        values = dict(PRESETS[preset])
-        values["object_models"] = list(values["object_models"])
-        values["pose_models"] = list(values["pose_models"])
-        values.update({k: v for k, v in overrides.items() if v is not None})
-        return cls(preset=preset, **values)
+    def create(cls, **overrides) -> "Settings":
+        """The analysis settings with the given overrides (None values are ignored)."""
+        return cls(**{k: v for k, v in overrides.items() if v is not None})
 
     def to_dict(self) -> dict:
         return asdict(self)

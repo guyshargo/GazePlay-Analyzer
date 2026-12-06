@@ -25,4 +25,10 @@ if [ ! -f ".venv/installed.ok" ]; then
   touch .venv/installed.ok
 fi
 
+# Installations from before the Accurate-only change: fetch the larger models once (needs internet).
+if [ ! -f "models/accurate.ok" ]; then
+  echo "  Downloading the Accurate-mode detection models (one time, needs internet)..."
+  .venv/bin/python setup_models.py || echo "  Could not download the models now; the first analysis will try again."
+fi
+
 exec .venv/bin/python app.py "$@"

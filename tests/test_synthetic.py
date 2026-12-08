@@ -93,21 +93,14 @@ def test_selected_segments():
     assert n > 150 and acc_i > 0.97 and acc_g > 0.97, (acc_i, acc_g, n)
 
 
-def test_auto_discovery():
-    res = run(objects=(), out=ROOT / "tests" / "out_auto", make_review_video=False)
-    assert set(res["objects"]) == {"ball", "block", "toy car"}, res["objects"]
-
-
-def test_no_default_toy_list():
-    """Without named objects and nothing found automatically, the analysis stops (no default toys)."""
-    import pytest
-
-    class NothingFound(MockBackend):
-        def discover_objects(self, images, imgsz=640):
-            return {"floor": {"frames": len(images), "mean_conf": 0.9, "median_area": 0.6}}
-
-    with pytest.raises(ValueError, match="Name the objects"):
-        run(objects=(), out=ROOT / "tests" / "out_none", make_review_video=False, backend=NothingFound())
+def test_objects_required():
+    """Without named objects, the analysis stops (no automatic discovery or default toys)."""
+    try:
+        run(objects=(), out=ROOT / "tests" / "out_none", make_review_video=False)
+    except ValueError as exc:
+        assert "No objects specified" in str(exc)
+    else:
+        raise AssertionError("Expected ValueError when no objects are specified")
 
 
 if __name__ == "__main__":
@@ -123,5 +116,5 @@ if __name__ == "__main__":
     print("Glasses 3 gazedata.gz ok")
     test_selected_segments()
     print("selected segments ok")
-    test_auto_discovery()
-    print("auto-discovery ok")
+    test_objects_required()
+    print("objects required ok")

@@ -38,7 +38,7 @@
           <span class="step">1</span>
           <div>
             <h2>Videos and synchronisation</h2>
-            <p class="muted">Add the POV video and at least one room video (a second room camera is optional). They are synchronised automatically from their sound. Then check the alignment and set the part to analyse with the markers, and confirm.</p>
+            <p class="muted">Add the POV video and at least one room video (a second room camera is optional). Check the alignment and set the part to analyse with the markers, and confirm.</p>
           </div>
         </div>
 
@@ -51,7 +51,7 @@
                   <svg viewBox="0 0 24 24"><path d="M2 12c2.6-4.3 6-6.5 10-6.5s7.4 2.2 10 6.5c-2.6 4.3-6 6.5-10 6.5S4.6 16.3 2 12z"/><circle cx="12" cy="12" r="3.2"/></svg>
                 </div>
                 <h3>POV / Eye-tracking video</h3>
-                <p class="hint">First-person scene video from the glasses (<b>scenevideo.mp4</b>)</p>
+                <p class="hint">First-person scene video from the glasses</p>
                 <div class="drop-body"></div>
               </div>
             </div>
@@ -105,7 +105,7 @@
           </div>
           <div class="gtext">
             <h3>Gaze data</h3>
-            <p class="hint">Glasses 3 <b>gazedata.gz</b>, or a Pro Lab export (.tsv, .csv, .xlsx)</p>
+            <p class="hint">Glasses <b>gazedata.gz</b> file</p>
           </div>
           <div class="drop-body"></div>
         </div>
@@ -160,12 +160,12 @@
       </div>
 
       <div class="runbar">
-        <label class="run-name"><span>Name <span class="optional">optional</span></span>
-          <input id="runName" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Child 12, session 2"></label>
         <button id="runBtn" class="btn-primary" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>
           Run analysis
         </button>
+        <label class="run-name"><span>Name <span class="optional">optional</span></span>
+          <input id="runName" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Child 12, session 2"></label>
         <p id="runHint" class="muted">Add the POV video, a room video and the gaze data, and name the objects to start.</p>
       </div>
     </section>

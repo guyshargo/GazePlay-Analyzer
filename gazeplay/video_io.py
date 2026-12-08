@@ -99,8 +99,3 @@ class SampledReader:
     def close(self):
         self.cap.release()
 
-
-def letterbox_to_height(img: np.ndarray, height: int) -> np.ndarray:
-    h, w = img.shape[:2]
-    scale = height / h
-    return cv2.resize(img, (max(2, int(round(w * scale))), height), interpolation=cv2.INTER_AREA)

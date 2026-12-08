@@ -9,12 +9,10 @@ import time
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 from dataclasses import replace
 
-from .config import (DISCOVERY_STOPLIST, DISCOVERY_SYNONYMS, NO_GAZE, OUTSIDE_VIEW, PERSON_LABEL,
-                     Settings)
+from .config import NO_GAZE, OUTSIDE_VIEW, PERSON_LABEL, Settings
 from . import multiview
 from .gaze_analysis import GazeAnalyzer, GazeSample, draw_gaze, in_view, searched_area_contains
 from .gaze_data import load_gaze
@@ -91,36 +89,6 @@ class Progress:
             raise Cancelled("Analysis cancelled.")
 
 
-def choose_discovered(stats: dict, n_frames: int, max_objects: int = 15):
-    merged: dict[str, dict] = {}
-    rows = []
-    for raw, st in sorted(stats.items(), key=lambda kv: -kv[1]["frames"]):
-        lab = DISCOVERY_SYNONYMS.get(raw, raw)
-        reason = ""
-        if lab in DISCOVERY_STOPLIST or raw in DISCOVERY_STOPLIST:
-            reason = "background / person / too generic"
-        elif st["median_area"] > 0.25:
-            reason = "too large (furniture or background)"
-        rows.append({"Detected Tag": raw, "Mapped To": lab, "Frames (%)": round(100 * st["frames"] / max(1, n_frames), 1),
-                     "Mean Confidence": round(st["mean_conf"], 2), "_reason": reason})
-        if not reason:
-            m = merged.setdefault(lab, {"frames": 0, "conf": 0.0})
-            m["frames"] = max(m["frames"], st["frames"])
-            m["conf"] = max(m["conf"], st["mean_conf"])
-    min_frames = max(2, math.ceil(0.08 * n_frames))
-    ranked = sorted(merged.items(), key=lambda kv: (-kv[1]["frames"], -kv[1]["conf"]))
-    selected = [lab for lab, m in ranked if m["frames"] >= min_frames][:max_objects]
-    for r in rows:
-        if r["_reason"]:
-            r["Used?"] = "No - " + r["_reason"]
-        elif r["Mapped To"] in selected:
-            r["Used?"] = "Yes"
-        else:
-            r["Used?"] = "No - seen too rarely" if merged.get(r["Mapped To"], {}).get("frames", 0) < min_frames else "No - list limit"
-        del r["_reason"]
-    return selected, pd.DataFrame(rows)
-
-
 def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str | Path,
                  settings: Settings | None = None, progress_cb=None,
                  cancel: threading.Event | None = None, backend=None,
@@ -129,6 +97,8 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
     analysed as well, placed on the same timeline by its own offset (Settings.room2_offset_s, or from
     the sound tracks), and combined with the room video at every time point (multiview.py)."""
     s = settings or Settings()
+    if not s.objects:
+        raise ValueError("No objects specified. Please enter the objects you want to track.")
     prog = Progress(progress_cb, cancel)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -225,32 +195,8 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         if hasattr(backend, "log"):
             backend.log = prog.log
         backend.configure(s)
-        objects_found = None
-        trained = backend.trained_classes() if hasattr(backend, "trained_classes") else []
-        if s.objects:
-            vocab, source = list(s.objects), "your list"
-            prog.log("Objects to track (your list): " + ", ".join(vocab))
-        elif trained:
-            vocab, source = list(trained), "trained model"
-            prog.log("Objects to track (all objects of the trained model): " + ", ".join(vocab))
-        else:
-            prog.update(0.15, "Scanning both videos to find the objects in the room...")
-            frames = []
-            sources = [(v.path, v.info, v.offset_s) for v in views] + [(ego_video, ego_info, 0.0)]
-            for path, info, shift in sources:
-                rd = SampledReader(path, info)
-                for t in np.linspace(start + 1, max(start + 1, end - 1), 16):
-                    fr = rd.read_at(float(t + shift))
-                    if fr is not None:
-                        frames.append(fr)
-                rd.close()
-            stats = backend.discover_objects(frames, s.det_imgsz)
-            vocab, objects_found = choose_discovered(stats, len(frames))
-            source = "found automatically"
-            if not vocab:                     # no default toy list: the objects must be named
-                raise ValueError("Automatic object discovery found no clear play objects. Name the objects "
-                                 "used in the session (in the app, or with --objects on the command line).")
-            prog.log(f"Objects to track ({source}): " + ", ".join(vocab))
+        vocab, source = list(s.objects), "your list"
+        prog.log("Objects to track (your list): " + ", ".join(vocab))
         model_vocab = list(vocab)
         if s.include_people and PERSON_LABEL not in model_vocab:
             model_vocab.append(PERSON_LABEL)
@@ -412,7 +358,6 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
             "room": {"pose_calls": views[0].analyzer.pose_calls, "object_calls": views[0].analyzer.object_calls,
                      **views[0].keyframes.describe()},
             "gaze": {"object_calls": gaze_an.object_calls, **gaze_kf.describe()},
-            "discovery_frames": 0 if s.objects else 16 * (len(views) + 1),
             "rule": {"min_gap_room_s": s.keyframe_min_gap_room_s, "min_gap_gaze_s": s.keyframe_min_gap_gaze_s,
                      "max_gap_s": s.keyframe_max_gap_s, "pixel_threshold": s.keyframe_pixel_threshold,
                      "min_change": s.keyframe_min_change},
@@ -431,7 +376,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
                                     sync, vocab, source, backend, warnings, timing, time.time() - t_all,
                                     (times[0], times[-1] + dt), detection, views, view_stats)
         files["excel"] = str(write_excel(out_dir / f"{base}_gaze_play_results.xlsx", timeline, bouts,
-                                         per_obj, objects_found, metrics, context, extra_sheets))
+                                         per_obj, metrics, context, extra_sheets))
         if s.make_review_video:
             prog.update(0.5, "Rendering the side-by-side review video...")
             vid = compose([v.store for v in views], ego_store, out_dir / f"{base}_review.mp4", timeline, palette,
@@ -527,9 +472,7 @@ def _detection_rows(d: dict | None) -> list[tuple[str, str]]:
     ] if room2 else []) + [
         ("Eye-tracking video", f"{gz['keyframes']} keyframes; {gz['object_calls']} object detector calls "
                                f"(gaze labels at reused time points are re-checked against the last outlines)"),
-        ("Detector calls in total", f"{d['model_calls']}"
-                                    + (f" (+ {d['discovery_frames']} frames for automatic object discovery)"
-                                       if d.get("discovery_frames") else "")),
+        ("Detector calls in total", f"{d['model_calls']}"),
     ]
 
 

@@ -172,8 +172,7 @@ def main():
     args = ap.parse_args()
 
     if args.mock:
-        sys.path.insert(0, str(ROOT / "tests"))
-        from mock_backend import MockBackend
+        from tests.mock_backend import MockBackend
         backend = MockBackend()
     else:
         from gazeplay.detectors import UltralyticsBackend

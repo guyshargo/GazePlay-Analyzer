@@ -1,32 +1,17 @@
 """Keyframe selection: run the detection models only when something relevant has changed.
 
-The analysis still visits every time point of the analysis grid (1 / sample_rate seconds apart,
-each with its original video timestamp), but each video runs its detection models only at its own
-*keyframes*. A time point is a keyframe for a video when, compared with that video's last keyframe:
+Each time point on the `sample_rate` grid (0.1 s by default) is still visited, but each video runs
+its detectors only at content-based keyframes (unrelated to video codec I-frames):
 
-  * the picture changed in the region that matters: on a small blurred grayscale copy of the frame,
-    pixels covering at least `keyframe_min_change` of the whole picture (0.1 %, about a 30x30 px
-    object at 1280x720) changed clearly (room video: the area around the child, or the whole frame
-    when no child was found; eye-tracking video: the area last searched around the gaze point, after
-    allowing for head movement). The threshold is a share of the whole picture, not of the watched
-    area, so a small object entering counts the same in a large or a small area,
-  * the gaze point moved outside the area last searched (eye-tracking video, checked by the caller),
-  * or `keyframe_max_gap_s` seconds have passed (a regular check that also catches slow changes),
+  * the watched area changed significantly (around the child in the room video, or around the
+    motion-compensated gaze crop in the eye-tracking video),
+  * the gaze point left the last searched crop (eye-tracking video, checked by the caller), or
+  * `keyframe_max_gap_s` has elapsed since the previous keyframe,
 
-but never sooner than a minimum gap after the video's last keyframe (`keyframe_min_gap_room_s`,
-`keyframe_min_gap_gaze_s`). The minimum gaps match the smoothing: a touch shorter than 0.6 s and a
-look shorter than 0.3 s are erased by the smoothing anyway, so detecting more often than every
-0.5 s (room) and 0.3 s (eye-tracking) costs time without changing the reported results.
-
-Between keyframes the last detections are reused. The room video keeps its last result; the
-eye-tracking video checks the *current* gaze point against the last object outlines (moved with
-the head), so the gaze label keeps the full time resolution without a model call.
-
-With `Settings.keyframes = False` every time point is a keyframe, which is exactly the previous
-behaviour (used for before/after comparisons).
-
-These are analysis keyframes chosen from the picture content. They have nothing to do with the
-I-frames of the video codec.
+subject to `min_gap_s` (`keyframe_min_gap_room_s`, `keyframe_min_gap_gaze_s`). Between keyframes,
+the room video reuses the previous sample, while the eye-tracking video shifts the previous object
+outlines for head movement and re-checks the current gaze point without calling the model.
+Set `Settings.keyframes = False` to run detection at every time point.
 """
 from __future__ import annotations
 

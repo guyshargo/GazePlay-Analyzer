@@ -1,15 +1,14 @@
 """Detection back-end built on Ultralytics YOLOE (objects) and YOLO pose (people).
 
 The rest of the pipeline only talks to the small interface defined here
-(`prepare_objects`, `detect_objects`, `detect_people`, `discover_objects`,
-`reset_tracking`), so another detector can be plugged in without touching
+(`prepare_objects`, `detect_objects`, `detect_people`, `reset_tracking`),
+so another detector can be plugged in without touching
 the analysis code (the test-suite uses a colour-based mock).
 """
 from __future__ import annotations
 
 import contextlib
 import os
-from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -265,25 +264,3 @@ class UltralyticsBackend:
         kc = (res.keypoints.conf.cpu().numpy() if res.keypoints.conf is not None
               else np.ones(xy.shape[:2], dtype=np.float32))
         return [Person(int(ids[i]), float(confs[i]), boxes[i], xy[i], kc[i]) for i in range(len(boxes))]
-
-    def discover_objects(self, images: list[np.ndarray], imgsz: int = 640) -> dict:
-        model, name = self._load(self._YOLOE, self.settings.discovery_model, "prompt-free discovery")
-        stats = defaultdict(lambda: {"frames": 0, "conf": [], "area": []})
-        for img in images:
-            res = model.predict(img, imgsz=imgsz, conf=0.30, verbose=False, device=self.device)[0]
-            if res.boxes is None or len(res.boxes) == 0:
-                continue
-            name_of = self._names(res)
-            h, w = img.shape[:2]
-            seen = set()
-            for b, c, k in zip(res.boxes.xyxy.cpu().numpy(), res.boxes.conf.cpu().numpy(),
-                               res.boxes.cls.cpu().numpy()):
-                label = str(name_of(k)).strip().lower()
-                seen.add(label)
-                stats[label]["conf"].append(float(c))
-                stats[label]["area"].append(float((b[2] - b[0]) * (b[3] - b[1]) / (w * h)))
-            for label in seen:
-                stats[label]["frames"] += 1
-        del model
-        return {k: {"frames": v["frames"], "mean_conf": float(np.mean(v["conf"])),
-                    "median_area": float(np.median(v["area"]))} for k, v in stats.items()}

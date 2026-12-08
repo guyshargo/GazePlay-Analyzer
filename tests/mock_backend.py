@@ -102,15 +102,3 @@ class MockBackend:
             bx = np.array([x1 - 0.3 * w, y1 - 1.0 * w, x2 + 0.3 * w, y2 + 1.2 * w], np.float32)
             people.append(Person(idx + 1, 0.9, bx, k, c))
         return people
-
-    def discover_objects(self, images, imgsz=640):
-        n = len(images)
-        return {
-            "ball": {"frames": n, "mean_conf": 0.8, "median_area": 0.01},
-            "toy block": {"frames": int(0.9 * n), "mean_conf": 0.6, "median_area": 0.01},
-            "car": {"frames": int(0.8 * n), "mean_conf": 0.55, "median_area": 0.01},
-            "floor": {"frames": n, "mean_conf": 0.9, "median_area": 0.6},
-            "person": {"frames": n, "mean_conf": 0.9, "median_area": 0.1},
-            "table": {"frames": 3, "mean_conf": 0.4, "median_area": 0.2},
-            "spoon": {"frames": 1, "mean_conf": 0.31, "median_area": 0.002},
-        }

@@ -62,7 +62,10 @@ def summary_rows(metrics: dict) -> list[tuple[str, str]]:
 
 
 def write_excel(path: Path, timeline: pd.DataFrame, bouts: pd.DataFrame, per_object: pd.DataFrame,
-                objects_found: pd.DataFrame, metrics: dict, context: dict) -> Path:
+                objects_found: pd.DataFrame, metrics: dict, context: dict,
+                extra_sheets: list[tuple[str, pd.DataFrame]] | None = None) -> Path:
+    """extra_sheets: further tables, written after Per Object (e.g. Room Detections when two room
+    cameras were analysed)."""
     path = Path(path)
     timeline = export_view(timeline, TIMELINE_EXPORT_DROP)
     bouts = export_view(bouts, BOUTS_EXPORT_DROP)
@@ -173,6 +176,10 @@ def write_excel(path: Path, timeline: pd.DataFrame, bouts: pd.DataFrame, per_obj
             chart.set_legend({"position": "bottom"})
             chart.set_size({"width": 720, "height": max(260, 40 * n + 120)})
             sh.insert_chart(n + 3, 0, chart)
+
+        # ---------------- Further tables (e.g. Room Detections) ----------------
+        for name, df in extra_sheets or []:
+            table(df, name, {"Objects Detected": 45, "Camera": 16, "Timestamp": 14})
 
         # ---------------- Objects found ----------------
         if objects_found is not None and len(objects_found):

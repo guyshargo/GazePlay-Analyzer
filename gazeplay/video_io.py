@@ -57,6 +57,15 @@ class SampledReader:
         self.next_idx = 0
         self.finished = False
         self._last = None
+        self.last_ts: float | None = None   # timestamp (s, this video's clock) of the frame last returned
+
+    def _frame_time(self, idx: int) -> float:
+        """The decoded frame's own timestamp (from the container), or index / fps when the decoder
+        does not report one."""
+        ms = self.cap.get(cv2.CAP_PROP_POS_MSEC)
+        if ms is not None and np.isfinite(ms) and (ms > 0 or idx == 0):
+            return float(ms) / 1000.0
+        return idx / self.info.fps
 
     def read_at(self, t: float, need_frame: bool = True):
         if self.finished or t < 0:
@@ -84,6 +93,7 @@ class SampledReader:
             self.finished = True
             return None
         self._last = frame
+        self.last_ts = self._frame_time(idx)
         return frame
 
     def close(self):

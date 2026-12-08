@@ -52,22 +52,22 @@ def _chip(img, x, y, text, color_bgr, fg=(255, 255, 255), scale=0.55):
     return x + tw + 14
 
 
-def compose(room_store: FrameStore, ego_store: FrameStore, out_path: Path, timeline, colors: dict,
+def compose(room_store, ego_store: FrameStore, out_path: Path, timeline, colors: dict,
             fps: float, log=lambda m: None) -> Path | None:
-    cap_r = cv2.VideoCapture(str(room_store.path))
-    cap_e = cv2.VideoCapture(str(ego_store.path))
-    w = room_store.size[0] + ego_store.size[0]
+    """Room camera(s) | eye-tracking camera, side by side, with the final labels underneath.
+    `room_store` is one FrameStore, or a list of them (one per room camera, left to right)."""
+    stores = (list(room_store) if isinstance(room_store, (list, tuple)) else [room_store]) + [ego_store]
+    caps = [cv2.VideoCapture(str(st.path)) for st in stores]
+    w = sum(st.size[0] for st in stores)
     h = PANEL_H + BANNER_H
     raw_path = Path(out_path).with_suffix(".raw.mp4")
     writer = cv2.VideoWriter(str(raw_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
     grey = (110, 110, 110)
     for row in timeline.itertuples(index=False):
-        ok1, fr = cap_r.read()
-        ok2, fe = cap_e.read()
-        if not ok1:
-            fr = np.zeros((PANEL_H, room_store.size[0], 3), np.uint8)
-        if not ok2:
-            fe = np.zeros((PANEL_H, ego_store.size[0], 3), np.uint8)
+        panels = []
+        for st, cap in zip(stores, caps):
+            ok, fr = cap.read()
+            panels.append(fr if ok else np.zeros((PANEL_H, st.size[0], 3), np.uint8))
         banner = np.full((BANNER_H, w, 3), 250, np.uint8)
         ts, inter, gaze, match = row[0], row[1], row[2], row[3]
         cv2.putText(banner, ts, (12, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (40, 40, 40), 2, cv2.LINE_AA)
@@ -80,10 +80,10 @@ def compose(room_store: FrameStore, ego_store: FrameStore, out_path: Path, timel
             _chip(banner, max(x, w - 230), 40, "LOOKING AT IT", (64, 160, 43))
         elif match == "No":
             _chip(banner, max(x, w - 230), 40, "LOOKING ELSEWHERE", (60, 60, 200))
-        writer.write(np.vstack([np.hstack([fr, fe]), banner]))
+        writer.write(np.vstack([np.hstack(panels), banner]))
     writer.release()
-    cap_r.release()
-    cap_e.release()
+    for cap in caps:
+        cap.release()
 
     # Re-encode to H.264 so the browser can play it inline (and files stay small).
     exe = ffmpeg_exe()

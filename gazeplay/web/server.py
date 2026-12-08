@@ -34,6 +34,7 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".wmv", ".webm", ".mts", ".mpg", ".mpeg"}
 GAZE_EXT = {".tsv", ".csv", ".txt", ".xlsx", ".xls", ".xlsm", ".gz", ".json", ".jsonl", ".ndjson"}
 UPLOAD_DIR = WORKSPACE_DIR / "uploads"
+VIDEO_KINDS = ("ego", "room", "room2")     # room2: the optional second room camera
 
 UPLOADS: dict[str, dict] = {}
 _registry_lock = threading.Lock()
@@ -99,7 +100,7 @@ def config():
 @app.post("/api/upload")
 def upload():
     kind = request.args.get("kind", "")
-    if kind not in ("ego", "room", "gaze"):
+    if kind not in ("ego", "room", "room2", "gaze"):
         return jsonify(error="Unknown file slot."), 400
     name = urllib.parse.unquote(request.headers.get("X-File-Name", "file"))
     ext = Path(name).suffix.lower()
@@ -162,7 +163,7 @@ def delete_upload(uid):
 # ---------------------------------------------------------------------------
 def _upload_or_404(uid: str) -> dict:
     item = UPLOADS.get(uid)
-    if not item or item["kind"] not in ("ego", "room") or not Path(item["path"]).exists():
+    if not item or item["kind"] not in VIDEO_KINDS or not Path(item["path"]).exists():
         abort(404)
     return item
 
@@ -255,17 +256,18 @@ def _run_sync_job(key: str, ego_id: str, room_id: str):
         a, b = done.get(ego_id), done.get(room_id)
         job.update(step="Comparing the two sound tracks...", progress=0.85)
         if not a or not b or a["env"] is None or b["env"] is None:
-            which = "eye-tracking video" if (not a or a["env"] is None) else "room video"
+            room_name = "room video 2" if UPLOADS.get(room_id, {}).get("kind") == "room2" else "room video"
+            which = "eye-tracking video" if (not a or a["env"] is None) else room_name
             job.update(state="done", progress=1.0, available=False, offset_s=0.0, confidence="none",
                        message=f"The {which} has no usable sound track, so the videos could not be synchronised "
-                               f"automatically. The offset starts at 0 s - set it by hand.")
+                               f"automatically. The offset starts at 0 s - align the videos by eye.")
             return
         offset, conf, z = offset_from_envelopes(a["env"], b["env"])
         job.update(state="done", progress=1.0, available=True, offset_s=round(float(offset), 3),
                    confidence=conf, score=round(float(z), 1), message="")
     except Exception as exc:  # report, never crash the server
         job.update(state="done", progress=1.0, available=False, offset_s=0.0, confidence="none",
-                   message=f"Automatic synchronisation failed ({exc}). The offset starts at 0 s - set it by hand.")
+                   message=f"Automatic synchronisation failed ({exc}). The offset starts at 0 s - align the videos by eye.")
 
 
 @app.post("/api/sync/start")
@@ -338,11 +340,14 @@ def proxy_status(uid):
 # ---------------------------------------------------------------------------
 # Jobs
 # ---------------------------------------------------------------------------
-def _settings_from_request(data: dict) -> Settings:
+def _settings_from_request(data: dict, items: dict, sync: dict | None) -> Settings:
     adv = data.get("advanced") or {}
     s = Settings()
     s.objects = parse_object_list(data.get("objects", ""))
-    apply_confirmed_sync(s, data.get("sync"), UPLOADS[data["ego"]]["info"], UPLOADS[data["room"]]["info"])
+    if not s.objects:                       # required: there is no automatic or default object list
+        raise ValueError("Please type the objects (toys) used in the session first.")
+    apply_confirmed_sync(s, sync, items["ego"]["info"], items["room"]["info"],
+                         items["room2"]["info"] if "room2" in items else None)
     s.gaze_offset_s = float(adv.get("gaze_offset_s") or 0.0)
     if adv.get("child_selection") in ("only", "smallest", "largest"):
         s.child_selection = adv["child_selection"]
@@ -358,10 +363,13 @@ def _settings_from_request(data: dict) -> Settings:
 SYNC_TOLERANCE_S = 0.06   # float rounding / container duration differences
 
 
-def apply_confirmed_sync(s: Settings, sync: dict | None, ego_info: dict, room_info: dict):
+def apply_confirmed_sync(s: Settings, sync: dict | None, ego_info: dict, room_info: dict,
+                         room2_info: dict | None = None):
     """Use exactly the synchronisation the user confirmed: room time = eye-tracking time + offset,
     analysed part = [ego_start, ego_end] on the eye-tracking clock (and the same moments + offset
-    on the room clock)."""
+    on the room clock). With a second room video (room2_info), `sync["room2"]["offset"]` places it
+    on the same clock (room 2 time = eye-tracking time + its own offset); the analysed part must
+    lie inside every video."""
     if not sync or not sync.get("confirmed"):
         raise ValueError("Please confirm the video synchronisation first.")
     try:
@@ -369,6 +377,15 @@ def apply_confirmed_sync(s: Settings, sync: dict | None, ego_info: dict, room_in
         e0, e1 = float(sync["ego_start"]), float(sync["ego_end"])
     except (KeyError, TypeError, ValueError):
         raise ValueError("The confirmed synchronisation is incomplete - please confirm it again.")
+    r2, off2 = None, None
+    if room2_info is not None:
+        r2 = sync.get("room2")
+        if not isinstance(r2, dict):
+            raise ValueError("Please confirm the synchronisation of room video 2 as well.")
+        try:
+            off2 = round(float(r2["offset"]), 6)
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("The confirmed synchronisation of room video 2 is incomplete - please confirm it again.")
     d_ego, d_room = float(ego_info.get("duration_s") or 0), float(room_info.get("duration_s") or 0)
     if not (-SYNC_TOLERANCE_S <= e0 < e1 <= d_ego + SYNC_TOLERANCE_S):
         raise ValueError(f"The selected eye-tracking part ({e0:.2f}-{e1:.2f} s) is outside the video.")
@@ -376,6 +393,12 @@ def apply_confirmed_sync(s: Settings, sync: dict | None, ego_info: dict, room_in
         raise ValueError(f"With an offset of {off:+.3f} s the selected part falls outside the room video.")
     e0 = max(e0, 0.0, -off)
     e1 = min(e1, d_ego, d_room - off)
+    if off2 is not None:
+        d_room2 = float(room2_info.get("duration_s") or 0)
+        if not (e0 + off2 >= -SYNC_TOLERANCE_S and e1 + off2 <= d_room2 + SYNC_TOLERANCE_S):
+            raise ValueError(f"With an offset of {off2:+.3f} s the selected part falls outside room video 2.")
+        e0 = max(e0, -off2)
+        e1 = min(e1, d_room2 - off2)
     if e1 - e0 < 1.0:
         raise ValueError("The selected part is shorter than 1 second.")
     s.sync_mode = "segments"
@@ -385,13 +408,35 @@ def apply_confirmed_sync(s: Settings, sync: dict | None, ego_info: dict, room_in
     if sync.get("audio_offset") is not None:
         s.audio_offset_s = float(sync["audio_offset"])
         s.audio_confidence = str(sync.get("audio_confidence") or "n/a")
+    if off2 is not None:
+        s.room2_offset_s = off2
+        s.room2_start_s, s.room2_end_s = e0 + off2, e1 + off2
+        if r2.get("audio_offset") is not None:
+            s.room2_audio_offset_s = float(r2["audio_offset"])
+            s.room2_audio_confidence = str(r2.get("audio_confidence") or "n/a")
 
 
-INPUT_SLOTS = {"ego": "pov_video", "room": "room_video", "gaze": "gaze_data"}
-FILE_LABELS = {"pov_video": "POV / eye-tracking video", "room_video": "Room video", "gaze_data": "Gaze data",
+ROOM_SYNC_KEYS = ("offset", "room_start", "room_end", "audio_offset", "audio_confidence")
+
+
+def promote_room2_sync(sync):
+    """Only the second room slot was filled: that video is the room video, with its own sync."""
+    if not isinstance(sync, dict) or not isinstance(sync.get("room2"), dict):
+        return sync
+    out = {k: v for k, v in sync.items() if k != "room2" and k not in ROOM_SYNC_KEYS}
+    out.update({k: v for k, v in sync["room2"].items() if k in ROOM_SYNC_KEYS})
+    return out
+
+
+INPUT_SLOTS = {"ego": "pov_video", "room": "room_video", "room2": "room2_video", "gaze": "gaze_data"}
+INPUT_FOLDERS = {"ego": "pov", "room": "room", "room2": "room2", "gaze": "gaze"}
+SLOT_KINDS = {"ego": ("ego",), "room": ("room", "room2"), "room2": ("room", "room2"), "gaze": ("gaze",)}
+FILE_LABELS = {"pov_video": "POV / eye-tracking video", "room_video": "Room video",
+               "room2_video": "Room video 2", "gaze_data": "Gaze data",
                "excel": "Excel report", "review_video": "Review video", "summary_json": "Summary (JSON)",
                "log": "Analysis log", "pov_preview": "POV video (browser preview copy)",
-               "room_preview": "Room video (browser preview copy)"}
+               "room_preview": "Room video (browser preview copy)",
+               "room2_preview": "Room video 2 (browser preview copy)"}
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
           "October", "November", "December"]
 
@@ -454,46 +499,72 @@ def _load_result(run: dict, files: list[dict]) -> dict | None:
     return result
 
 
+def run_inputs(data: dict) -> tuple[dict, dict | None]:
+    """The uploads of a run request and its confirmed sync. Required: the POV video, the gaze data
+    and at least one room video; a second room video is optional. When only the second room slot
+    was filled, that video is the room video."""
+    items = {}
+    for kind in ("ego", "room", "room2", "gaze"):
+        uid = data.get(kind)
+        if not uid:
+            continue
+        item = UPLOADS.get(uid)
+        if not item or not Path(item["path"]).exists() or item["kind"] not in SLOT_KINDS[kind]:
+            what = {"ego": "eye-tracking video", "room": "room video", "room2": "room video 2",
+                    "gaze": "gaze data file"}[kind]
+            raise ValueError(f"The {what} is no longer available - please add it again.")
+        items[kind] = item
+    if "ego" not in items:
+        raise ValueError("Please add the eye-tracking video first.")
+    if "room" not in items and "room2" not in items:
+        raise ValueError("Please add at least one room video first.")
+    if "gaze" not in items:
+        raise ValueError("Please add the gaze data file first.")
+    sync = data.get("sync")
+    if "room" not in items:
+        items["room"] = items.pop("room2")
+        sync = promote_room2_sync(sync)
+    if "room2" in items and items["room2"]["id"] == items["room"]["id"]:
+        raise ValueError("Room video 2 is the same upload as the room video. Add a different video, or remove it.")
+    return items, sync
+
+
 @app.post("/api/run")
 def run():
     data = request.get_json(force=True, silent=True) or {}
-    items = {}
-    for kind in ("ego", "room", "gaze"):
-        item = UPLOADS.get(data.get(kind, ""))
-        if not item or not Path(item["path"]).exists():
-            return jsonify(error=f"Please add the {'eye-tracking video' if kind == 'ego' else 'room video' if kind == 'room' else 'gaze data file'} first."), 400
-        items[kind] = item
     try:
-        settings = _settings_from_request(data)
+        items, sync = run_inputs(data)
+        settings = _settings_from_request(data, items, sync)
     except (TypeError, ValueError) as exc:
         return jsonify(error=str(exc)), 400
     store, manager = runs()
     name = str(data.get("name") or "").strip()[:120]
-    params = {
-        "settings": settings.to_dict(),
-        "objects": settings.objects,
-        "sync_used": {"offset": settings.sync_offset_s, "ego_start": settings.ego_start_s,
-                      "ego_end": settings.ego_end_s, "room_start": settings.room_start_s,
-                      "room_end": settings.room_end_s},
-    }
+    sync_used = {"offset": settings.sync_offset_s, "ego_start": settings.ego_start_s,
+                 "ego_end": settings.ego_end_s, "room_start": settings.room_start_s,
+                 "room_end": settings.room_end_s}
+    if "room2" in items:
+        sync_used["room2"] = {"offset": settings.room2_offset_s, "room_start": settings.room2_start_s,
+                              "room_end": settings.room2_end_s}
+    params = {"settings": settings.to_dict(), "objects": settings.objects, "sync_used": sync_used}
     record = store.create_run(name, params)
     run_id = record["id"]
     try:
         for kind, item in items.items():
             # one subfolder per input keeps the original file names (outputs are named after them)
-            dest = store.run_dir(run_id) / "input" / {"ego": "pov", "room": "room", "gaze": "gaze"}[kind] / _safe_name(item["name"])
+            dest = store.run_dir(run_id) / "input" / INPUT_FOLDERS[kind] / _safe_name(item["name"])
             _place(Path(item["path"]), dest)
             store.add_file(run_id, "input", INPUT_SLOTS[kind], item["name"], dest)
             proxy = _PROXY.get(item["id"], {})
-            if kind in ("ego", "room") and proxy.get("state") == "done" and Path(proxy["path"]).exists():
-                prev = store.run_dir(run_id) / "preview" / f"{'pov' if kind == 'ego' else 'room'}_preview.mp4"
+            if kind in VIDEO_KINDS and proxy.get("state") == "done" and Path(proxy["path"]).exists():
+                prev = store.run_dir(run_id) / "preview" / f"{INPUT_FOLDERS[kind]}_preview.mp4"
                 _place(Path(proxy["path"]), prev)
-                store.add_file(run_id, "preview", f"{'pov' if kind == 'ego' else 'room'}_preview",
+                store.add_file(run_id, "preview", f"{INPUT_FOLDERS[kind]}_preview",
                                f"{Path(item['name']).stem}_preview.mp4", prev)
     except OSError as exc:
         store.set_status(run_id, "failed", f"Could not store the input files: {exc}")
         return jsonify(error=f"Could not store the input files: {exc}"), 500
-    manager.submit(run_id)
+    # wait (briefly) for the scheduler, so the answer says whether the analysis started or is queued
+    manager.submit(run_id, wait_s=3.0)
     return jsonify(run_id=run_id, run=_run_payload(store.get_run(run_id)))
 
 

@@ -3,7 +3,11 @@
 One session:
     python analyze.py --ego scene.mp4 --room room.mp4 --gaze gaze.tsv --objects "ball, teddy bear"
 
-Many sessions (one row per session; columns ego, room, gaze and optionally objects, offset, out):
+With a second room camera (another angle; synchronised from its sound unless an offset is given):
+    python analyze.py --ego scene.mp4 --room room.mp4 --room2 room_side.mp4 --gaze gaze.tsv
+
+Many sessions (one row per session; columns ego, room, gaze and optionally room2, objects, offset,
+room2_offset, out):
     python analyze.py --manifest sessions.csv
 """
 from __future__ import annotations
@@ -36,7 +40,7 @@ def console_progress():
     return cb
 
 
-def build_settings(args, objects=None, offset=None) -> Settings:
+def build_settings(args, objects=None, offset=None, room2_offset=None) -> Settings:
     s = Settings.create(keyframes=not args.every_time_point, keyframe_max_gap_s=args.keyframe_max_gap,
                         keyframe_pixel_threshold=args.keyframe_threshold,
                         keyframe_min_change=args.keyframe_min_change)
@@ -53,6 +57,14 @@ def build_settings(args, objects=None, offset=None) -> Settings:
         s.ego_end_s, s.room_end_s = args.ego_end, args.room_end
     elif any(v is not None for v in (args.ego_start, args.room_start, args.ego_end, args.room_end)):
         raise SystemExit("--ego-start and --room-start must be given together")
+    if room2_offset not in (None, ""):
+        s.room2_offset_s = float(room2_offset)
+    elif args.room2_offset is not None:
+        s.room2_offset_s = float(args.room2_offset)
+    elif args.room2_start is not None:
+        if args.ego_start is None:
+            raise SystemExit("--room2-start needs --ego-start (the two starts are the same moment)")
+        s.room2_offset_s = float(args.room2_start) - float(args.ego_start)
     s.make_review_video = not args.no_video
     s.include_people = args.include_people
     s.fixations_only = args.fixations_only
@@ -61,13 +73,17 @@ def build_settings(args, objects=None, offset=None) -> Settings:
     return s
 
 
-def run_one(ego, room, gaze, out, settings, backend=None):
+def run_one(ego, room, gaze, out, settings, backend=None, room2=None):
     t = time.time()
     ego, room, gaze, out = (str(Path(x).resolve()) for x in (ego, room, gaze, out))
-    res = run_analysis(ego, room, gaze, out, settings, progress_cb=console_progress(), backend=backend)
+    room2 = str(Path(room2).resolve()) if room2 else None
+    res = run_analysis(ego, room, gaze, out, settings, progress_cb=console_progress(), backend=backend,
+                       room2_video=room2)
     m = res["metrics"]
     print(f"\n  Done in {(time.time() - t) / 60:.1f} min.  Sync offset {res['sync']['offset_s']:+.2f} s "
           f"({res['sync']['confidence']}).")
+    for v in (res.get("views") or [])[1:]:
+        print(f"  {v['name']}: offset {v['offset_s']:+.2f} s ({(v.get('sync') or {}).get('confidence', 'n/a')}).")
     print(f"  Playing with objects: {m['playing_time_s']:.1f} s | looking at the played object: "
           f"{m['looking_at_played_pct'] if m['looking_at_played_pct'] is not None else '-'}%")
     d = res.get("detection") or {}
@@ -84,8 +100,14 @@ def main():
     ap = argparse.ArgumentParser(description="Did the child look at the object they were playing with?")
     ap.add_argument("--ego", help="first-person video from the eye-tracking glasses")
     ap.add_argument("--room", help="external room-camera video")
+    ap.add_argument("--room2", help="optional second room-camera video (another angle)")
+    ap.add_argument("--room2-offset", type=float, help="sync offset of the second room video in s "
+                    "(room 2 time - glasses time); default: found from the sound tracks")
+    ap.add_argument("--room2-start", type=float, help="segment start in the second room video (s), "
+                    "the same moment as --ego-start")
     ap.add_argument("--gaze", help="Tobii Pro Lab gaze export (.tsv/.csv/.xlsx)")
-    ap.add_argument("--manifest", help="CSV/Excel with columns ego, room, gaze [, objects, offset, out]")
+    ap.add_argument("--manifest", help="CSV/Excel with columns ego, room, gaze [, room2, objects, offset, "
+                                       "room2_offset, out]")
     ap.add_argument("--objects", default="", help='comma-separated objects, e.g. "red ball, teddy bear"')
     ap.add_argument("--preset", help=argparse.SUPPRESS)   # removed: the analysis always runs in Accurate mode
     ap.add_argument("--every-time-point", action="store_true",
@@ -124,12 +146,15 @@ def main():
             out = row.get("out") if isinstance(row.get("out"), str) else \
                 RESULTS_DIR / f"{Path(str(row['ego'])).stem}_{datetime.now():%Y-%m-%d_%H%M%S}"
             s = build_settings(args, row.get("objects") if isinstance(row.get("objects"), str) else None,
-                               row.get("offset") if "offset" in row and pd.notna(row.get("offset")) else None)
+                               row.get("offset") if "offset" in row and pd.notna(row.get("offset")) else None,
+                               row.get("room2_offset") if "room2_offset" in row and pd.notna(row.get("room2_offset"))
+                               else None)
+            room2 = row.get("room2") if isinstance(row.get("room2"), str) and row.get("room2").strip() else None
             if backend is None:
                 from gazeplay.detectors import UltralyticsBackend
                 backend = UltralyticsBackend(log=lambda m: None)
             try:
-                run_one(str(row["ego"]), str(row["room"]), str(row["gaze"]), out, s, backend)
+                run_one(str(row["ego"]), str(row["room"]), str(row["gaze"]), out, s, backend, room2=room2)
             except Exception as exc:
                 print(f"\n  FAILED: {exc}")
         return
@@ -137,7 +162,7 @@ def main():
     if not (args.ego and args.room and args.gaze):
         ap.error("give --ego, --room and --gaze (or --manifest)")
     out = args.out or RESULTS_DIR / f"{Path(args.ego).stem}_{datetime.now():%Y-%m-%d_%H%M%S}"
-    run_one(args.ego, args.room, args.gaze, out, build_settings(args))
+    run_one(args.ego, args.room, args.gaze, out, build_settings(args), room2=args.room2)
 
 
 if __name__ == "__main__":

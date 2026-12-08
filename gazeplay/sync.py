@@ -143,16 +143,18 @@ def offset_from_envelopes(e1: np.ndarray, e2: np.ndarray):
     return offset, conf, z
 
 
-def estimate_offset_from_audio(ego_video: str, room_video: str, log=lambda m: None) -> SyncResult:
+def estimate_offset_from_audio(ego_video: str, room_video: str, log=lambda m: None,
+                               room_name: str = "room video") -> SyncResult:
     ego = extract_audio(ego_video)
     room = extract_audio(room_video)
     if ego is None or room is None:
-        which = "eye-tracking video" if ego is None else "room video"
+        which = "eye-tracking video" if ego is None else room_name
         return SyncResult(0.0, "none", "n/a", 0.0,
                           f"No usable audio track in the {which}; assumed both videos start together "
                           f"(offset 0 s). Enter the offset manually under Advanced settings if needed.")
     offset, conf, z = offset_from_envelopes(onset_envelope(ego), onset_envelope(room))
-    who = "room camera started" if offset >= 0 else "eye-tracking glasses started"
+    camera = room_name.replace("video", "camera")
+    who = f"{camera} started" if offset >= 0 else "eye-tracking glasses started"
     msg = f"Audio sync: {who} {abs(offset):.2f} s earlier (confidence: {conf})."
     if conf == "low":
         msg += (" The sound tracks did not match clearly - please check the review video and, if "
@@ -180,3 +182,26 @@ def resolve_sync(settings, ego_video: str, room_video: str, log=lambda m: None) 
     if mode == "none":
         return SyncResult(0.0, "none", "n/a", 0.0, "Videos treated as already synchronised (offset 0 s).")
     return estimate_offset_from_audio(ego_video, room_video, log)
+
+
+def resolve_room2_sync(settings, ego_video: str, room2_video: str, log=lambda m: None) -> SyncResult:
+    """Offset of the optional second room video, on the same convention:
+    room_video_2_time = eye_tracking_video_time + offset_s. Each room video has its own offset, so
+    both are placed on the eye-tracking clock by timestamp (they may differ in start time and frame
+    rate)."""
+    mode = (settings.sync_mode or "audio").lower()
+    if settings.room2_offset_s is not None:
+        off = float(settings.room2_offset_s)
+        if mode == "segments":
+            msg = f"Confirmed by the user: offset {off:+.3f} s."
+            conf = "n/a"
+            if settings.room2_audio_offset_s is not None:
+                adj = off - float(settings.room2_audio_offset_s)
+                conf = settings.room2_audio_confidence or "n/a"
+                msg += (f" Automatic audio sync found {float(settings.room2_audio_offset_s):+.3f} s ({conf} confidence)"
+                        + (f"; adjusted by hand by {adj:+.3f} s." if abs(adj) >= 0.0005 else "; used unchanged."))
+            return SyncResult(off, "segments", conf, 0.0, msg)
+        return SyncResult(off, "manual", "n/a", 0.0, f"Manual offset: {off:+.2f} s.")
+    if mode == "none":
+        return SyncResult(0.0, "none", "n/a", 0.0, "Treated as already synchronised (offset 0 s).")
+    return estimate_offset_from_audio(ego_video, room2_video, log, room_name="room video 2")

@@ -30,6 +30,10 @@ class RoomSample:
     crop: tuple | None = None
     contacts: list = field(default_factory=list)   # (label, normalised distance, score)
     detected: bool = True                          # False: result carried over from the last keyframe
+    # Provenance (used when several room cameras are combined, see multiview.py)
+    has_frame: bool = True                         # False: this video has no frame at this moment
+    t_frame: float | None = None                   # timestamp of the frame looked at (its own clock)
+    t_detected: float | None = None                # timestamp of the frame the detector ran on
 
 
 def body_scale(p: Person) -> float:

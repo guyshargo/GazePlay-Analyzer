@@ -38,7 +38,7 @@
           <span class="step">1</span>
           <div>
             <h2>Videos and synchronisation</h2>
-            <p class="muted">Add both videos. They are synchronised automatically from their sound. Then fine-tune the offset and the part to analyse with the markers, and confirm.</p>
+            <p class="muted">Add the POV video and at least one room video (a second room camera is optional). They are synchronised automatically from their sound. Then check the alignment and set the part to analyse with the markers, and confirm.</p>
           </div>
         </div>
 
@@ -71,6 +71,20 @@
             </div>
             <div class="tlwrap" data-v="room"></div>
           </div>
+          <div class="vcol" data-v="room2">
+            <div class="drop vdrop" data-kind="room2" tabindex="0" role="button" aria-label="Add a second room video (optional)">
+              <input type="file" accept="video/*,.mp4,.mov,.avi,.mkv,.m4v" hidden>
+              <div class="vdrop-empty">
+                <div class="drop-icon">
+                  <svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></svg>
+                </div>
+                <h3>Room video 2 <span class="optional">optional</span></h3>
+                <p class="hint">A second external camera, from another angle</p>
+                <div class="drop-body"></div>
+              </div>
+            </div>
+            <div class="tlwrap" data-v="room2"></div>
+          </div>
         </div>
 
         <div id="syncBar" class="syncbar"></div>
@@ -101,15 +115,15 @@
         <div class="card-head">
           <span class="step">3</span>
           <div>
-            <h2>Objects <span class="optional">optional</span></h2>
-            <p class="muted">Name the toys used in the session for the most reliable results. Leave empty to find them automatically.</p>
+            <h2>Objects</h2>
+            <p class="muted">Name the toys used in the session. At least one is needed to run the analysis.</p>
           </div>
         </div>
 
         <label class="field-label" for="objectsInput">Objects to track</label>
         <div class="chips-input" id="chipsBox">
           <div id="chips" class="chips"></div>
-          <input id="objectsInput" type="text" autocomplete="off"
+          <input id="objectsInput" type="text" autocomplete="off" aria-required="true"
                  placeholder="e.g. red ball, teddy bear, blocks, toy car - press Enter or comma after each">
         </div>
         <p class="field-help">Tip: colours help tell similar toys apart ("red ball", "blue ball"). Your list is remembered for the next session.</p>
@@ -152,9 +166,8 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>
           Run analysis
         </button>
-        <p id="runHint" class="muted">Add all three files to start.</p>
+        <p id="runHint" class="muted">Add the POV video, a room video and the gaze data, and name the objects to start.</p>
       </div>
-      <div id="startedNote" class="started-note" hidden></div>
     </section>
 
     <!-- ================= LIBRARY ================= -->
@@ -266,7 +279,7 @@
         <div class="two-col">
           <div class="card" id="videoCard">
             <h3>Review video</h3>
-            <p class="muted small">Room camera (left) and eye-tracking camera (right) with the detected objects, hands and gaze point.</p>
+            <p id="reviewHelp" class="muted small">Room camera (left) and eye-tracking camera (right) with the detected objects, hands and gaze point.</p>
             <video id="reviewVideo" controls preload="metadata"></video>
           </div>
           <div class="card">
@@ -297,6 +310,24 @@
       </div>
     </section>
   </main>
+
+  <!-- shown once the server has confirmed that an analysis started or was queued (or why it could not) -->
+  <dialog id="startDialog" class="start-dialog" aria-labelledby="startDialogTitle">
+    <form method="dialog" class="sd-close-form">
+      <button class="icon-btn sd-x" value="close" aria-label="Close" title="Close (the analysis keeps running)">×</button>
+    </form>
+    <div class="sd-body">
+      <span id="startDialogIcon" class="sb-ico ok" aria-hidden="true">✓</span>
+      <div class="sd-text">
+        <h2 id="startDialogTitle"></h2>
+        <div id="startDialogMsg"></div>
+      </div>
+    </div>
+    <div class="sd-actions">
+      <a id="startDialogFollow" class="btn-primary" href="#">Follow this analysis</a>
+      <button id="startDialogClose" class="btn-secondary" type="button">Close</button>
+    </div>
+  </dialog>
 
   <script src="{{ url_for('static', filename='videosync.js') }}?v={{ version }}"></script>
   <script src="{{ url_for('static', filename='app.js') }}?v={{ version }}"></script>

@@ -19,7 +19,8 @@ const NON_OBJECT_FILL = {
   "Outside camera view": "url(#hatch)",
 };
 const MATCH_FILL = { Yes: "#0ca30c", No: "#d03b3b" };
-const LABEL_TEXT = { ego: "eye-tracking video", room: "room video", gaze: "gaze data file" };
+const LABEL_TEXT = { ego: "eye-tracking video", room: "room video", room2: "room video 2", gaze: "gaze data file" };
+const ROOM_SLOTS = ["room", "room2"];     // at least one room video is needed; the second one is optional
 const STATUS_TEXT = { queued: "Queued", running: "Running", completed: "Completed", failed: "Failed" };
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
   "October", "November", "December"];
@@ -27,11 +28,12 @@ const MINE_KEY = "gp.myRuns";   // runs started from this browser tab: their Exc
 
 const state = {
   config: null,
-  files: { ego: null, room: null, gaze: null },
+  files: { ego: null, room: null, room2: null, gaze: null },
   uploading: {},
   errors: {},
   objects: [],
   starting: false,
+  startError: null,
   result: null,
   zoom: 1,
   view: null,
@@ -111,7 +113,8 @@ function showView(name) {
 
 function route() {
   const h = location.hash || "#/new";
-  const m = h.match(/^#\/runs\/([\w-]+)/);
+  // run IDs: date-time IDs (20261208T081530.123456Z) and the older 12-character ones
+  const m = h.match(/^#\/runs\/([\w.-]+)/);
   if (m) openRun(m[1]);
   else if (h.startsWith("#/library")) { showView("library"); loadLibrary(); }
   else { showView("setup"); updateRunButton(); }
@@ -136,6 +139,7 @@ async function init() {
   initLibrary();
   VideoSync.init();
   $("#runBtn").addEventListener("click", runAnalysis);
+  initStartDialog();
   $("#cancelBtn").addEventListener("click", cancelRun);
   $("#openFolder").addEventListener("click", openFolder);
   $$(".zoom button").forEach(b => b.addEventListener("click", () => {
@@ -161,7 +165,7 @@ function initObjects() {
       state.objects.pop(); saveObjects(); renderChips();
     }
   });
-  input.addEventListener("input", () => { if (/[,;\n]/.test(input.value)) commitObjects(); });
+  input.addEventListener("input", () => { if (/[,;\n]/.test(input.value)) commitObjects(); else updateRunButton(); });
   input.addEventListener("blur", commitObjects);
   renderChips();
 }
@@ -173,7 +177,15 @@ function commitObjects() {
   saveObjects();
   renderChips();
 }
-function saveObjects() { localStorage.setItem("gp.objects", JSON.stringify(state.objects)); }
+function saveObjects() {
+  localStorage.setItem("gp.objects", JSON.stringify(state.objects));
+  updateRunButton();
+}
+/* The object list is required: at least one object (a name still being typed counts, it is added
+   when the analysis starts). */
+function hasObjects() {
+  return state.objects.length > 0 || $("#objectsInput").value.split(/[,;\n]/).some(s => s.trim());
+}
 function renderChips() {
   const box = $("#chips");
   box.replaceChildren(...state.objects.map((o, i) => el("span", { class: "chip" },
@@ -236,19 +248,21 @@ function autoAssign(files) {
   const videos = files.filter(f => VIDEO_RE.test(f.name));
   if (gazeFiles.length) uploadFile("gaze", gazeFiles[0]);
   const pending = [];
+  const taken = k => pending.some(p => p.kind === k);
   for (const v of videos) {
     const ego = EGO_HINT.test(v.name), room = ROOM_HINT.test(v.name);
-    if (ego && !room && free("ego") && !pending.some(p => p.kind === "ego")) pending.push({ kind: "ego", file: v });
-    else if (room && !ego && free("room") && !pending.some(p => p.kind === "room")) pending.push({ kind: "room", file: v });
+    const roomSlot = ROOM_SLOTS.find(k => free(k) && !taken(k));
+    if (ego && !room && free("ego") && !taken("ego")) pending.push({ kind: "ego", file: v });
+    else if (room && !ego && roomSlot) pending.push({ kind: roomSlot, file: v });
     else pending.push({ kind: null, file: v });
   }
   for (const p of pending) {
-    if (!p.kind) p.kind = ["ego", "room"].find(k => free(k) && !pending.some(q => q.kind === k));
+    if (!p.kind) p.kind = ["ego", ...ROOM_SLOTS].find(k => free(k) && !taken(k));
     if (p.kind) uploadFile(p.kind, p.file);
   }
   const unknown = files.filter(f => !GAZE_RE.test(f.name) && !VIDEO_RE.test(f.name));
   if (unknown.length) {
-    const kind = ["ego", "room", "gaze"].find(free) || "gaze";
+    const kind = ["ego", ...ROOM_SLOTS, "gaze"].find(free) || "gaze";
     state.errors[kind] = `"${unknown[0].name}" is not a video or gaze data file.`;
     renderZone(kind);
   }
@@ -263,6 +277,7 @@ function uploadFile(kind, file) {
   }
   if (state.files[kind]) removeFile(kind, false);
   if (state.uploading[kind]) state.uploading[kind].xhr.abort();
+  state.startError = null;
   const xhr = new XMLHttpRequest();
   state.uploading[kind] = { name: file.name, size: file.size, pct: 0, xhr };
   state.errors[kind] = null;
@@ -300,6 +315,7 @@ function uploadFile(kind, file) {
 }
 
 function removeFile(kind, render = true) {
+  state.startError = null;
   const f = state.files[kind];
   if (f) fetch(`/api/upload/${f.id}`, { method: "DELETE" }).catch(() => {});
   state.files[kind] = null;
@@ -345,15 +361,29 @@ function renderZone(kind) {
 }
 
 
+/* Needed to start: the POV video, at least one room video (the second one is optional), the gaze
+   data and at least one object to track, with a confirmed synchronisation. The server checks the same. */
+function missingInputs() {
+  const missing = [];
+  if (!state.files.ego) missing.push(LABEL_TEXT.ego);
+  if (!ROOM_SLOTS.some(k => state.files[k])) missing.push("a room video");
+  if (!state.files.gaze) missing.push(LABEL_TEXT.gaze);
+  if (!hasObjects()) missing.push("the objects to track (step 3)");
+  return missing;
+}
+
 function updateRunButton() {
-  const ready = ["ego", "room", "gaze"].every(k => state.files[k]);
+  const missing = missingInputs();
   const busy = Object.keys(state.uploading).length > 0;
   const synced = window.VideoSync && VideoSync.isConfirmed();
-  $("#runBtn").disabled = !ready || busy || !synced || state.starting;
-  const missing = ["ego", "room", "gaze"].filter(k => !state.files[k]).map(k => LABEL_TEXT[k]);
-  $("#runHint").textContent = busy ? "Waiting for uploads to finish..."
+  $("#runBtn").disabled = missing.length > 0 || busy || !synced || state.starting;
+  const hint = $("#runHint");
+  hint.classList.toggle("err-text", !!state.startError && !busy && !missing.length && synced && !state.starting);
+  hint.textContent = busy ? "Waiting for uploads to finish..."
     : missing.length ? `Still needed: ${missing.join(", ")}.`
     : !synced ? (VideoSync.isSyncing() ? "Synchronising the videos from their sound..." : "Confirm the video synchronisation (step 1) to continue.")
+    : state.starting ? "Starting the analysis..."
+    : state.startError ? `The analysis could not be started: ${state.startError}`
     : "Ready. The analysis runs in the background: you can keep working, start another one, and follow it in the Library.";
 }
 
@@ -364,21 +394,28 @@ function myRuns() {
 function saveMyRuns(m) { sessionStorage.setItem(MINE_KEY, JSON.stringify(m)); }
 
 async function runAnalysis() {
+  if (state.starting) return;
   commitObjects();
+  if (!state.objects.length) { updateRunButton(); return; }
   const body = {
-    ego: state.files.ego.id, room: state.files.room.id, gaze: state.files.gaze.id,
+    ego: state.files.ego.id, gaze: state.files.gaze.id,
     objects: state.objects.join(", "), advanced: collectAdvanced(),
     sync: VideoSync.getConfirmed(), name: $("#runName").value.trim(),
   };
+  for (const k of ROOM_SLOTS) if (state.files[k]) body[k] = state.files[k].id;
   state.starting = true;
+  state.startError = null;
   updateRunButton();
   let data;
   try {
     data = await getJSON("/api/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   } catch (e) {
-    $("#runHint").textContent = e.message;
+    // no success message: the reason the analysis could not start, in the same place
+    const msg = e instanceof TypeError ? "GazePlay could not be reached - is the GazePlay window still running?" : e.message;
     state.starting = false;
+    state.startError = msg;
     updateRunButton();
+    showStartDialog(null, msg);
     return;
   }
   state.starting = false;
@@ -387,18 +424,53 @@ async function runAnalysis() {
   saveMyRuns(mine);
   state.active.ids.add(data.run_id);
   $("#runName").value = "";
-  const run = data.run;
-  const note = $("#startedNote");
-  note.replaceChildren(
-    el("span", { class: "sb-ico ok", text: "✓" }),
-    el("div", {},
-      el("b", { text: `"${run.display_name}" ${run.status === "queued" && run.progress && run.progress.queue_position ? "is queued" : "has started"}.` }),
-      el("span", { text: " It runs in the background. You can start another analysis now (replace the files above), or " }),
-      el("a", { href: `#/runs/${data.run_id}`, text: "follow this one" }),
-      el("span", { text: "." })));
-  note.hidden = false;
   updateRunButton();
+  showStartDialog(data.run);
   pollActive();
+}
+
+/* ------------------------------------------------------------------ start popup
+   Shown once the server has confirmed that the analysis started or was queued (or, instead, why it
+   could not start). Closing it only hides it: the analysis keeps running in the background. */
+function initStartDialog() {
+  const d = $("#startDialog");
+  $("#startDialogClose").addEventListener("click", () => d.close());
+  $("#startDialogFollow").addEventListener("click", () => d.close());   // the link opens the run page
+  d.addEventListener("click", e => {                                    // click on the backdrop
+    if (e.target !== d) return;
+    const r = d.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close();
+  });
+}
+
+function showStartDialog(run, error = null) {
+  const d = $("#startDialog");
+  const ok = !!run && !error;
+  d.classList.toggle("is-error", !ok);
+  $("#startDialogIcon").className = `sb-ico ${ok ? "ok" : "err"}`;
+  $("#startDialogIcon").textContent = ok ? "✓" : "!";
+  const follow = $("#startDialogFollow");
+  follow.hidden = !ok;
+  if (ok) {
+    const queued = run.status === "queued";
+    const pos = run.progress && run.progress.queue_position;
+    const who = run.name ? `"${run.name}"` : "The analysis";
+    $("#startDialogTitle").textContent = `${who} ${queued ? "is queued" : "has started"}.`;
+    $("#startDialogMsg").replaceChildren(
+      el("p", { text: queued
+        ? `It waits for a free slot${pos ? ` (number ${pos} in the queue)` : ""} and then runs in the background.`
+        : "It runs in the background." }),
+      el("p", { text: "You can start another analysis now (replace the files on this page), or follow this one. Closing this window does not stop the analysis." }),
+      el("p", { class: "sd-id" }, "Analysis ID ", el("code", { text: run.id })));
+    follow.href = `#/runs/${run.id}`;
+  } else {
+    $("#startDialogTitle").textContent = "The analysis could not be started";
+    $("#startDialogMsg").replaceChildren(el("p", { class: "sd-error", text: error || "Unknown error." }),
+      el("p", { text: "Nothing was started. Fix the problem above and click Run analysis again." }));
+  }
+  if (d.open) d.close();
+  if (typeof d.showModal === "function") d.showModal(); else d.setAttribute("open", "");
+  (ok ? follow : $("#startDialogClose")).focus();
 }
 
 /* Keeps the Library badge current, refreshes what is on screen, and downloads the Excel report of
@@ -508,7 +580,7 @@ function renderLibrary(d) {
         r.name ? el("div", { class: "sub-id", text: r.id }) : null),
       el("td", { class: "nowrap", text: fmtDateTime(r.created_at) }),
       statusCell,
-      el("td", { class: "inputs-cell", text: [inputs.pov_video, inputs.room_video, inputs.gaze_data].filter(Boolean).join(" · ") }));
+      el("td", { class: "inputs-cell", text: [inputs.pov_video, inputs.room_video, inputs.room2_video, inputs.gaze_data].filter(Boolean).join(" · ") }));
     tr.addEventListener("click", e => { if (!e.target.closest("a")) location.hash = `#/runs/${r.id}`; });
     tbody.append(tr);
   }
@@ -624,9 +696,13 @@ function renderRunFiles(d) {
 function renderOriginals(d) {
   const box = $("#origVideos");
   const byKind = Object.fromEntries(d.files.map(f => [f.kind, f]));
-  const cells = [["pov_video", "pov_preview", "POV / eye-tracking video", "ego"], ["room_video", "room_preview", "Room video", "room"]].map(([k, pk, title, cls]) => {
+  const kinds = [["pov_video", "pov_preview", "POV / eye-tracking video", "ego"], ["room_video", "room_preview", "Room video", "room"]];
+  if (byKind.room2_video) kinds.push(["room2_video", "room2_preview", "Room video 2", "room2"]);
+  box.classList.toggle("three", kinds.length === 3);
+  const cells = kinds.map(([k, pk, title, cls]) => {
     const f = byKind[k];
-    const cell = el("div", { class: "orig-cell" }, el("div", { class: "orig-title" }, el("span", { class: `vtag-inline ${cls}`, text: cls === "ego" ? "POV" : "ROOM" }), el("span", { text: f ? f.name : title })));
+    const tag = { ego: "POV", room: "ROOM", room2: "ROOM 2" }[cls];
+    const cell = el("div", { class: "orig-cell" }, el("div", { class: "orig-title" }, el("span", { class: `vtag-inline ${cls}`, text: tag }), el("span", { text: f ? f.name : title })));
     if (!f) { cell.append(el("p", { class: "muted small", text: "Not stored." })); return cell; }
     const video = el("video", { controls: "", preload: "metadata", playsinline: "" });
     const msg = el("p", { class: "muted small", hidden: "" });
@@ -704,13 +780,26 @@ function showResults(r) {
     w.append(el("div", { class: "callout" }, el("b", { text: "Please check" }),
       el("ul", {}, ...r.warnings.map(x => el("li", { text: x })))));
   }
+  const views = r.views || [];
+  if (views.length > 1) {      // two room cameras, combined at every time point
+    const a = r.view_agreement || {};
+    w.append(el("div", { class: "callout info" }, el("b", { text: "Two room cameras combined" }),
+      el("span", { text: `Hands visible: room video ${pct(a.room_hands_seen_pct)}, room video 2 ${pct(a.room2_hands_seen_pct)} of the time. `
+        + `Object in hand seen by both cameras ${pct(a.play_both_pct)} of the play time, by room video only ${pct(a.play_only_room_pct)}, `
+        + `by room video 2 only ${pct(a.play_only_room2_pct)}. Each camera's own labels and every detection, with its camera and time, are in the Excel report.` })));
+  }
+  $("#reviewHelp").textContent = views.length > 1
+    ? "Room cameras 1 and 2 (left) and eye-tracking camera (right) with the detected objects, hands and gaze point."
+    : "Room camera (left) and eye-tracking camera (right) with the detected objects, hands and gaze point.";
 
   // stat tiles
   const sync = r.sync;
-  const sgn = sync.offset_s >= 0 ? "+" : "";
-  const syncTxt = sync.method === "audio" ? `Videos synced from sound: ${sgn}${sync.offset_s.toFixed(2)} s (${sync.confidence})`
-    : sync.method === "segments" ? `Confirmed sync: ${sgn}${sync.offset_s.toFixed(3)} s`
-    : sync.method === "manual" ? `Manual offset ${sync.offset_s.toFixed(2)} s` : "No sync offset applied";
+  const sgn = o => (o >= 0 ? "+" : "");
+  const room2 = views.length > 1 ? views[1] : null;
+  const extra = room2 ? ` (room 2: ${sgn(room2.offset_s)}${room2.offset_s.toFixed(sync.method === "segments" ? 3 : 2)} s)` : "";
+  const syncTxt = (sync.method === "audio" ? `Videos synced from sound: ${sgn(sync.offset_s)}${sync.offset_s.toFixed(2)} s (${sync.confidence})`
+    : sync.method === "segments" ? `Confirmed sync: ${sgn(sync.offset_s)}${sync.offset_s.toFixed(3)} s`
+    : sync.method === "manual" ? `Manual offset ${sync.offset_s.toFixed(2)} s` : "No sync offset applied") + extra;
   const hero = el("div", { class: "stat hero" },
     el("div", { class: "label", text: "Looking at the object being played with" }),
     el("div", { class: "value", text: pct(m.looking_at_played_pct) }),

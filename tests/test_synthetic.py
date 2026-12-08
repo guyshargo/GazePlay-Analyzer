@@ -98,6 +98,18 @@ def test_auto_discovery():
     assert set(res["objects"]) == {"ball", "block", "toy car"}, res["objects"]
 
 
+def test_no_default_toy_list():
+    """Without named objects and nothing found automatically, the analysis stops (no default toys)."""
+    import pytest
+
+    class NothingFound(MockBackend):
+        def discover_objects(self, images, imgsz=640):
+            return {"floor": {"frames": len(images), "mean_conf": 0.9, "median_area": 0.6}}
+
+    with pytest.raises(ValueError, match="Name the objects"):
+        run(objects=(), out=ROOT / "tests" / "out_none", make_review_video=False, backend=NothingFound())
+
+
 if __name__ == "__main__":
     r = run()
     a = accuracy(r)

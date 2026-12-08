@@ -30,14 +30,6 @@ MULTI_SEP = " + "                        # joins several objects held at once
 NON_OBJECT_INTERACTION = {NO_INTERACTION, CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE}
 NON_OBJECT_GAZE = {NO_GAZE, NO_OBJECT, OUTSIDE_VIEW}
 
-# Used only when the object list is left empty AND automatic discovery fails.
-DEFAULT_TOYS = [
-    "ball", "teddy bear", "doll", "toy car", "toy truck", "block",
-    "stacking cup", "stacking rings", "puzzle", "book", "cup", "bowl",
-    "spoon", "bottle", "toy phone", "rattle", "xylophone", "drum",
-    "shape sorter", "stuffed toy", "toy animal", "crayon", "plate", "box",
-]
-
 # Tags from the prompt-free model that are never "play objects".
 DISCOVERY_STOPLIST = {
     # people & body parts
@@ -139,6 +131,14 @@ class Settings:
     sync_offset_s: float | None = None     # the offset the user confirmed (room = ego + offset)
     audio_offset_s: float | None = None    # what the automatic audio sync found (for the report)
     audio_confidence: str | None = None
+    # Optional second room video (another camera angle), on its own clock: room2 = ego + room2_offset_s.
+    # None = find it from the sound tracks (command line, sync_mode "audio"); the app always sends
+    # the offset the user confirmed. The analysed part is the one above, on the eye-tracking clock.
+    room2_offset_s: float | None = None
+    room2_audio_offset_s: float | None = None
+    room2_audio_confidence: str | None = None
+    room2_start_s: float | None = None     # the analysed part on the room-video-2 clock (for the report)
+    room2_end_s: float | None = None
 
     # Interaction (room video)
     child_selection: str = "only"       # "only" | "smallest" | "largest"

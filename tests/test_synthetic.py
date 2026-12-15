@@ -35,7 +35,8 @@ def run(objects=("ball", "block", "toy car"), out=None, gaze_file="gaze_export.t
 
 
 def timeline(result) -> pd.DataFrame:
-    return pd.read_excel(result["files"]["excel"], sheet_name="Timeline", keep_default_na=False)
+    """One row per time point (the analysis keeps it in memory; it is not saved to a file)."""
+    return result["timeline"].copy()
 
 
 def accuracy(result, glasses3=False):

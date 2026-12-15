@@ -86,6 +86,18 @@ class RunManager:
                 return True
         return False
 
+    def delete(self, run_id: str) -> str | None:
+        """Delete a run that is not being processed (a queued one leaves the queue). Raises
+        RuntimeError for a running run (cancel it first) and KeyError for an unknown one. Returns
+        None, or the folder that could not be removed completely."""
+        with self._lock:                       # the scheduler cannot start it meanwhile
+            run = self.store.get_run(run_id)
+            if not run:
+                raise KeyError(run_id)
+            if run_id in self._active or run["status"] == "running":
+                raise RuntimeError("This analysis is running. Cancel it first, then delete it.")
+            return self.store.delete_run(run_id)
+
     def live(self, run_id: str, status: str) -> dict | None:
         """Progress of a queued or running run (None otherwise)."""
         with self._lock:

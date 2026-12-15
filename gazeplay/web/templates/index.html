@@ -165,7 +165,7 @@
           Run analysis
         </button>
         <label class="run-name"><span>Name <span class="optional">optional</span></span>
-          <input id="runName" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Child 12, session 2"></label>
+          <input id="runName" type="text" maxlength="120" autocomplete="off" placeholder="Empty: the date and time (DD\MM\YYYY_HH:MM)"></label>
         <p id="runHint" class="muted">Add the POV video, a room video and the gaze data, and name the objects to start.</p>
       </div>
     </section>
@@ -186,6 +186,7 @@
             <select id="filterYear"><option value="">All years</option></select></label>
           <button id="clearFilters" class="btn-ghost" type="button">Clear filters</button>
           <span id="libCount" class="muted small lib-count"></span>
+          <button id="deleteSelected" class="btn-secondary small-btn danger" type="button" hidden>Delete selected</button>
         </div>
         <div class="table-wrap lib-wrap"><table id="libTable" class="data clickable"></table></div>
         <div class="pager">
@@ -211,6 +212,8 @@
           </a>
           <a id="dlVideo" class="btn-secondary" href="#" hidden>Review video</a>
           <button id="openFolder" class="btn-ghost" type="button">Open run folder</button>
+          <button id="renameBtn" class="btn-ghost" type="button">Rename</button>
+          <button id="deleteBtn" class="btn-ghost danger" type="button">Delete</button>
           <button id="cancelBtn" class="btn-ghost" type="button" hidden>Cancel analysis</button>
         </div>
       </div>
@@ -295,6 +298,12 @@
           <p class="muted small">Each continuous period of playing with an object. Click a row to jump the video there.</p>
           <div class="table-wrap tall"><table id="boutTable" class="data clickable"></table></div>
         </div>
+
+        <div class="card">
+          <h3>Play sections by object</h3>
+          <p class="muted small">Every period of playing with each object: what else the child looked at, for how many seconds, and how many times the gaze was on the played object (in) and off it (out). Moments without gaze data, or with the gaze outside the camera picture, are not counted. Click a section to jump the video there.</p>
+          <div class="table-wrap tall"><table id="sectionTable" class="data sections"></table></div>
+        </div>
       </div>
 
       <div class="card">
@@ -327,6 +336,20 @@
       <a id="startDialogFollow" class="btn-primary" href="#">Follow this analysis</a>
       <button id="startDialogClose" class="btn-secondary" type="button">Close</button>
     </div>
+  </dialog>
+
+  <!-- questions: rename (with a text box) and delete (confirmation) -->
+  <dialog id="askDialog" class="start-dialog ask-dialog" aria-labelledby="askTitle">
+    <form id="askForm" method="dialog">
+      <h2 id="askTitle"></h2>
+      <div id="askMsg" class="ask-msg"></div>
+      <input id="askInput" type="text" maxlength="120" autocomplete="off" aria-labelledby="askTitle" hidden>
+      <p id="askError" class="ask-error" role="alert" hidden></p>
+      <div class="sd-actions">
+        <button id="askCancel" class="btn-secondary" type="button">Cancel</button>
+        <button id="askOk" class="btn-primary" type="submit">OK</button>
+      </div>
+    </form>
   </dialog>
 
   <script src="{{ url_for('static', filename='videosync.js') }}?v={{ version }}"></script>

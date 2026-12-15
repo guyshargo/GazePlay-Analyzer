@@ -156,7 +156,7 @@ def one(data):
 
 
 def timeline(res):
-    return pd.read_excel(res["files"]["excel"], sheet_name="Timeline", keep_default_na=False)
+    return res["timeline"].copy()       # one row per time point, in memory only
 
 
 def test_second_camera_recovers_what_the_first_misses(both, one):
@@ -218,15 +218,17 @@ def test_room_detections_sheet_has_source_and_timestamps(both):
 
 def test_report_sheets_and_summary(both):
     xl = pd.ExcelFile(both["files"]["excel"])
-    assert xl.sheet_names == ["Summary", "Timeline", "Play Bouts", "Per Object", "Room Detections"]
+    assert xl.sheet_names == ["Play Bouts", "Per Object", "Room Detections"]
     per = xl.parse("Per Object")
     assert "Detected in Room Video 2 (% samples)" in per.columns and "Play Time Seen by Both Cameras (s)" in per.columns
     ball = per[per["Object"] == "ball"].iloc[0]
     assert 0 < ball["Play Time Seen by Both Cameras (s)"] < ball["Play Time (s)"]
     bouts = xl.parse("Play Bouts")
     assert {"Seen by Both Cameras (%)", "Room Video Only (%)", "Room Video 2 Only (%)"} <= set(bouts.columns)
-    text = " ".join(str(v) for v in xl.parse("Summary", header=None).values.ravel())
-    for s in ("Room cameras", "Room video 2: offset used", "room_camera_2.mp4", "Room video 2"):
+    details = both["details"]                      # what the Summary sheet used to hold
+    assert "Room cameras" in details
+    text = " ".join(f"{k} {v}" for rows in details.values() for k, v in rows)
+    for s in ("Room video 2: offset used", "room_camera_2.mp4", "Room video 2"):
         assert s in text, s
     agree = both["view_agreement"]
     # 55 s of play; 10 s of it hidden from each camera in turn: ~35/55 seen by both, ~10/55 by each alone

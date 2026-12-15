@@ -4,12 +4,10 @@
     GAZEPLAY_BACKEND=mock python app.py --no-browser    # in another terminal
     python tests/ui_sync_check.py
 """
-import io
 import json
 import os
 from pathlib import Path
 
-import pandas as pd
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
@@ -222,13 +220,11 @@ with sync_playwright() as p:
     used = pg.evaluate("state.result.sync_used")
     check(abs(used["offset"] - final["offset"]) < 1e-9 and abs(used["ego_start"] - final["ego_start"]) < 1e-9
           and abs(used["ego_end"] - final["ego_end"]) < 1e-9, f"server used them: {used}")
-    xl = pg.evaluate("state.run.data.files.find(f => f.kind === 'excel').url")
-    base = os.environ.get("GAZEPLAY_URL", "http://127.0.0.1:8765/")
-    df = pd.read_excel(io.BytesIO(pg.request.get(base.rstrip("/") + xl).body()), sheet_name="Timeline", keep_default_na=False)
-    diffs = (df["Room Video Time (s)"] - df["Time (s)"]).round(6).unique()
-    check(len(diffs) == 1 and abs(diffs[0] - final["offset"]) < 1e-6, f"every row: room time = POV time + {final['offset']} (found {diffs})")
-    check(df["Time (s)"].min() >= final["ego_start"] - 1e-6 and df["Time (s)"].max() <= final["ego_end"],
-          f"rows only inside the confirmed part ({df['Time (s)'].min():.2f}-{df['Time (s)'].max():.2f})")
+    res = pg.evaluate("({sync: state.result.sync, t0: state.result.t_start, t1: state.result.t_end, dt: state.result.dt})")
+    check(abs(res["sync"]["offset_s"] - final["offset"]) < 1e-6 and res["sync"]["method"] == "segments",
+          f"room time = POV time + {final['offset']} (analysis used {res['sync']['offset_s']})")
+    check(res["t0"] >= final["ego_start"] - 1e-6 and res["t1"] <= final["ego_end"] + res["dt"] + 1e-6,
+          f"time points only inside the confirmed part ({res['t0']:.2f}-{res['t1']:.2f})")
     print("   results tile:", pg.inner_text(".stat:nth-child(4) .detail"))
     pg.screenshot(path=OUT + "v4_run_completed.png", full_page=True)
     check(not errors, f"no browser errors {errors}")

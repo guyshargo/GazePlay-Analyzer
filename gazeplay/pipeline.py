@@ -23,7 +23,8 @@ from .review_video import FrameStore, compose
 from .room_analysis import CHILD_NOT_VISIBLE, RoomAnalyzer, RoomSample, change_region, draw_room
 from .sync import resolve_room2_sync, resolve_sync
 from .timeline import (COL_GAZE, COL_INTER, COL_MATCH, COL_T, build_timeline, color_palette,
-                       hex_to_bgr, per_object_stats, play_bouts, segments, summary_metrics)
+                       hex_to_bgr, per_object_stats, play_bouts, play_sections, segments,
+                       summary_metrics)
 from .video_io import SampledReader, probe_video
 
 STAGES = [
@@ -316,13 +317,14 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         fused, view_stats = None, None
         if multi:
             # combine the room cameras at every time point (multiview.py); each camera's own result
-            # stays in the Timeline sheet, and every detector run is listed with its source and time
+            # stays in the timeline, and every detector run is listed (Room Detections) with its source and time
             fused = multiview.fuse_all(views, times)
             inter_samples = [f.sample for f in fused]
         else:
             inter_samples = room_samples
         timeline = build_timeline(times, inter_samples, gaze_samples, offset, s)
         bouts = play_bouts(timeline, dt)
+        sections = play_sections(timeline, dt, vocab)
         per_obj = per_object_stats(timeline, bouts, dt, vocab, room_samples, gaze_samples)
         metrics = summary_metrics(timeline, bouts, dt)
         extra_sheets = []
@@ -375,8 +377,10 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         context = _context_sections(s, ego_video, room_video, gaze_file, ego_info, room_info, gaze,
                                     sync, vocab, source, backend, warnings, timing, time.time() - t_all,
                                     (times[0], times[-1] + dt), detection, views, view_stats)
-        files["excel"] = str(write_excel(out_dir / f"{base}_gaze_play_results.xlsx", timeline, bouts,
-                                         per_obj, metrics, context, extra_sheets))
+        # the workbook: Play Bouts, Per Object (+ Room Detections with two room cameras); the
+        # details that used to be on a Summary sheet are in the summary JSON ("details")
+        files["excel"] = str(write_excel(out_dir / f"{base}_gaze_play_results.xlsx", bouts, per_obj,
+                                         extra_sheets))
         if s.make_review_video:
             prog.update(0.5, "Rendering the side-by-side review video...")
             vid = compose([v.store for v in views], ego_store, out_dir / f"{base}_review.mp4", timeline, palette,
@@ -395,6 +399,8 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
             "colors": palette,
             "per_object": per_obj.to_dict("records"),
             "bouts": bouts.head(1000).to_dict("records"),
+            "play_sections": sections,
+            "details": {title: [[k, v] for k, v in rows] for title, rows in context.items()},
             "segments": {
                 "interaction": segments(timeline[COL_INTER].tolist(), t_list, dt),
                 "gaze": segments(timeline[COL_GAZE].tolist(), t_list, dt),
@@ -418,6 +424,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         result = clean_json(result)
         files["json"] = str(write_json(out_dir / f"{base}_summary.json", result))
         result["files"] = files
+        result["timeline"] = timeline   # one row per time point: in memory only, not saved to a file
         prog.update(1.0, "Done")
         prog.log(f"Finished in {timing['total'] / 60:.1f} min. Results saved to {out_dir}")
         return result

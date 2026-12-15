@@ -37,7 +37,7 @@ const state = {
   result: null,
   zoom: 1,
   view: null,
-  lib: { month: "", year: "", page: 1, pageSize: 25, token: 0, timer: null, years: [] },
+  lib: { month: "", year: "", page: 1, pageSize: 25, token: 0, timer: null, years: [], selected: new Set(), shown: [] },
   run: { id: null, data: null, timer: null, filesSig: "", resultFor: null, token: 0 },
   active: { ids: new Set(), timer: null },
 };
@@ -90,10 +90,15 @@ async function getJSON(url, opts) {
   if (!r.ok) throw new Error((data && data.error) || `Request failed (${r.status})`);
   return data;
 }
+/* Dates and times everywhere: DD\MM\YYYY_HH:MM, local time (also the default analysis name). */
+function fmtStamp(d) {
+  const p = n => String(n).padStart(2, "0");
+  return `${p(d.getDate())}\\${p(d.getMonth() + 1)}\\${d.getFullYear()}_${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 function fmtDateTime(iso) {
   if (!iso) return "-";
   const d = new Date(iso);
-  return isNaN(d) ? iso : d.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return isNaN(d) ? iso : fmtStamp(d);
 }
 function statusBadge(status) {
   return el("span", { class: `status st-${status}`, text: STATUS_TEXT[status] || status });
@@ -142,6 +147,8 @@ async function init() {
   initStartDialog();
   $("#cancelBtn").addEventListener("click", cancelRun);
   $("#openFolder").addEventListener("click", openFolder);
+  $("#renameBtn").addEventListener("click", () => { if (state.run.data) renameRun(state.run.data).then(ok => { if (ok) loadRun(); }); });
+  $("#deleteBtn").addEventListener("click", deleteThisRun);
   $$(".zoom button").forEach(b => b.addEventListener("click", () => {
     $$(".zoom button").forEach(x => x.classList.toggle("active", x === b));
     state.zoom = Number(b.dataset.zoom);
@@ -395,12 +402,13 @@ function saveMyRuns(m) { sessionStorage.setItem(MINE_KEY, JSON.stringify(m)); }
 
 async function runAnalysis() {
   if (state.starting) return;
+  const clickedAt = new Date();          // the default name is the moment Run analysis was clicked
   commitObjects();
   if (!state.objects.length) { updateRunButton(); return; }
   const body = {
     ego: state.files.ego.id, gaze: state.files.gaze.id,
     objects: state.objects.join(", "), advanced: collectAdvanced(),
-    sync: VideoSync.getConfirmed(), name: $("#runName").value.trim(),
+    sync: VideoSync.getConfirmed(), name: $("#runName").value.trim() || fmtStamp(clickedAt),
   };
   for (const k of ROOM_SLOTS) if (state.files[k]) body[k] = state.files[k].id;
   state.starting = true;
@@ -522,6 +530,10 @@ function initLibrary() {
   });
   $("#pagePrev").addEventListener("click", () => { if (state.lib.page > 1) { state.lib.page--; loadLibrary(); } });
   $("#pageNext").addEventListener("click", () => { state.lib.page++; loadLibrary(); });
+  $("#deleteSelected").addEventListener("click", () => {
+    const runs = state.lib.shown.filter(r => state.lib.selected.has(r.id));
+    if (runs.length) deleteRuns(runs).then(ok => { if (ok) loadLibrary(); });
+  });
 }
 function stopLibraryPoll() { clearTimeout(state.lib.timer); state.lib.timer = null; }
 
@@ -565,8 +577,23 @@ function renderLibrary(d) {
   $("#pageNext").disabled = L.page >= pages;
   $(".pager").hidden = pages <= 1;
 
+  // selection: only analyses on this page that are not running can be selected (and deleted)
+  const deletable = d.runs.filter(r => r.status !== "running");
+  L.shown = d.runs;
+  for (const id of [...L.selected]) if (!deletable.some(r => r.id === id)) L.selected.delete(id);
+  const all = el("input", { type: "checkbox", class: "sel-all", "aria-label": "Select all analyses on this page",
+    title: "Select all on this page" });
+  all.checked = deletable.length > 0 && L.selected.size === deletable.length;
+  all.indeterminate = L.selected.size > 0 && !all.checked;
+  all.disabled = !deletable.length;
+  all.addEventListener("change", () => {
+    L.selected = new Set(all.checked ? deletable.map(r => r.id) : []);
+    renderLibrary(d);
+  });
   const thead = el("thead", {}, el("tr", {},
-    el("th", { text: "Name / ID" }), el("th", { text: "Created" }), el("th", { text: "Status" }), el("th", { text: "Input files" })));
+    el("th", { class: "sel" }, all),
+    el("th", { text: "Name / ID" }), el("th", { text: "Created" }), el("th", { text: "Status" }), el("th", { text: "Input files" }),
+    el("th", { class: "actions", "aria-label": "Actions" })));
   const tbody = el("tbody");
   for (const r of d.runs) {
     const p = r.progress || {};
@@ -575,21 +602,168 @@ function renderLibrary(d) {
     else if (r.status === "queued" && p.queue_position) statusCell.append(el("span", { class: "st-detail", text: `#${p.queue_position} in queue` }));
     else if (r.status === "failed" && r.error) statusCell.title = r.error;
     const inputs = r.inputs || {};
-    const tr = el("tr", { "data-id": r.id },
+    const running = r.status === "running";
+    const box = el("input", { type: "checkbox", class: "sel-run", "aria-label": `Select ${r.display_name}`,
+      title: running ? "A running analysis can't be deleted - cancel it first" : "Select" });
+    box.checked = L.selected.has(r.id);
+    box.disabled = running;
+    box.addEventListener("change", () => {
+      if (box.checked) L.selected.add(r.id); else L.selected.delete(r.id);
+      renderLibrary(d);
+    });
+    const tr = el("tr", { "data-id": r.id, class: L.selected.has(r.id) ? "selected" : "" },
+      el("td", { class: "sel" }, box),
       el("td", {}, el("a", { class: "run-link", href: `#/runs/${r.id}`, text: r.display_name }),
         r.name ? el("div", { class: "sub-id", text: r.id }) : null),
       el("td", { class: "nowrap", text: fmtDateTime(r.created_at) }),
       statusCell,
-      el("td", { class: "inputs-cell", text: [inputs.pov_video, inputs.room_video, inputs.room2_video, inputs.gaze_data].filter(Boolean).join(" · ") }));
-    tr.addEventListener("click", e => { if (!e.target.closest("a")) location.hash = `#/runs/${r.id}`; });
+      el("td", { class: "inputs-cell", text: [inputs.pov_video, inputs.room_video, inputs.room2_video, inputs.gaze_data].filter(Boolean).join(" · ") }),
+      el("td", { class: "actions" },
+        iconButton("rename", `Rename ${r.display_name}`, "Rename", () => renameRun(r).then(ok => { if (ok) loadLibrary(); })),
+        iconButton("delete", `Delete ${r.display_name}`, running ? "Running - cancel it first, then delete it" : "Delete",
+          () => deleteRuns([r]).then(ok => { if (ok) loadLibrary(); }), running)));
+    tr.addEventListener("click", e => { if (!e.target.closest("a, button, input, td.sel")) location.hash = `#/runs/${r.id}`; });
     tbody.append(tr);
   }
+  const del = $("#deleteSelected");
+  del.hidden = L.selected.size === 0;
+  del.textContent = `Delete selected (${L.selected.size})`;
   if (!d.runs.length) {
-    tbody.append(el("tr", {}, el("td", { colspan: 4, class: "empty",
+    tbody.append(el("tr", {}, el("td", { colspan: 6, class: "empty",
       text: L.month || L.year ? "No analyses were created in this period. Clear the filters to see all of them."
         : "No analyses yet. Start one under New analysis." })));
   }
   $("#libTable").replaceChildren(thead, tbody);
+}
+
+/* ------------------------------------------------------------------ rename / delete */
+const ICONS = {
+  rename: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>',
+  delete: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>',
+};
+function iconButton(icon, label, title, onclick, disabled = false) {
+  const b = el("button", { type: "button", class: `icon-btn row-btn ${icon}`, "aria-label": label, title });
+  b.innerHTML = ICONS[icon];
+  b.disabled = disabled;
+  b.addEventListener("click", e => { e.stopPropagation(); onclick(); });
+  return b;
+}
+
+/* A question in a popup. With `input` it has a text box; `onOk(value)` runs when the user confirms
+   and may throw: its message is shown and the popup stays open. Without `onOk` it is a message with
+   an OK button. Resolves to onOk's result (true by default), or null when cancelled / closed. */
+function ask({ title, message = [], input = null, okText = "OK", danger = false, onOk = null }) {
+  const d = $("#askDialog"), form = $("#askForm"), inp = $("#askInput"), ok = $("#askOk");
+  const cancel = $("#askCancel"), err = $("#askError");
+  if (d.open) d.close();
+  $("#askTitle").textContent = title;
+  $("#askMsg").replaceChildren(...[].concat(message).map(m => (typeof m === "string" ? el("p", { text: m }) : m)));
+  inp.hidden = input === null;
+  inp.value = input === null ? "" : input;
+  err.hidden = true;
+  ok.textContent = okText;
+  ok.classList.toggle("danger-fill", danger);
+  ok.disabled = false;
+  cancel.hidden = !onOk;
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      form.onsubmit = null; cancel.onclick = null; d.onclose = null;
+      if (d.open) d.close();
+      resolve(value);
+    };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      if (!onOk) { finish(true); return; }
+      ok.disabled = true;
+      err.hidden = true;
+      try {
+        const v = await onOk(inp.value);
+        finish(v === undefined ? true : v);
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.hidden = false;
+        ok.disabled = false;
+        if (!inp.hidden) inp.focus();
+      }
+    };
+    cancel.onclick = () => finish(null);
+    d.onclose = () => finish(null);              // Esc
+    d.showModal();
+    if (inp.hidden) ok.focus(); else { inp.focus(); inp.select(); }
+  });
+}
+
+function renameRun(run) {
+  return ask({
+    title: "Rename analysis",
+    message: run.name ? [] : [`It has no name yet; its ID is ${run.id}.`],
+    input: run.name || "", okText: "Save",
+    onOk: async value => {
+      if (!value.trim()) throw new Error("Type a name.");
+      await getJSON(`/api/runs/${run.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: value.trim() }) });
+      return true;
+    },
+  });
+}
+
+/* Delete one or several analyses (not running ones) after a confirmation. Resolves to true when
+   something was deleted. */
+async function deleteRuns(runs, beforeDelete = null) {
+  runs = runs.filter(r => r.status !== "running");
+  if (!runs.length) return false;
+  const one = runs.length === 1;
+  const names = runs.slice(0, 6).map(r => el("li", { text: r.display_name }));
+  if (runs.length > 6) names.push(el("li", { text: `and ${runs.length - 6} more` }));
+  const queued = runs.filter(r => r.status === "queued").length;
+  const result = await ask({
+    title: one ? `Delete "${runs[0].display_name}"?` : `Delete ${runs.length} analyses?`,
+    message: [
+      ...(one ? [] : [el("ul", { class: "ask-list" }, ...names)]),
+      `${one ? "Its" : "Their"} input files (videos and gaze data) and all ${one ? "its" : "their"} results are deleted from this computer. This can't be undone.`,
+      ...(queued ? [`${queued === 1 && one ? "It is" : `${queued} of them ${queued === 1 ? "is" : "are"}`} waiting in the queue and will not start.`] : []),
+    ],
+    okText: one ? "Delete" : `Delete ${runs.length}`, danger: true,
+    onOk: async () => {
+      if (beforeDelete) beforeDelete();
+      return getJSON("/api/runs/delete", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: runs.map(r => r.id) }) });
+    },
+  });
+  if (!result) return false;
+  const mine = myRuns();
+  for (const id of result.deleted) { delete mine[id]; state.active.ids.delete(id); state.lib.selected.delete(id); }
+  saveMyRuns(mine);
+  const notes = [...result.skipped.map(s => `${(runs.find(r => r.id === s.id) || {}).display_name || s.id}: ${s.error}`),
+    ...result.warnings];
+  if (notes.length) {
+    await ask({ title: result.deleted.length ? `Deleted ${result.deleted.length} of ${runs.length}` : "Nothing was deleted",
+      message: notes });
+  }
+  pollActive();
+  return result.deleted.length > 0;
+}
+
+async function deleteThisRun() {
+  const d = state.run.data;
+  if (!d || d.status === "running") return;
+  let released = false;
+  const release = () => {          // let go of the videos first, so their files can be removed
+    released = true;
+    stopRunPoll();
+    for (const v of [$("#reviewVideo"), ...$$("#origVideos video")]) { v.pause(); v.removeAttribute("src"); v.load(); }
+  };
+  if (await deleteRuns([d], release)) {
+    state.run = { id: null, data: null, timer: null, filesSig: "", resultFor: null, token: 0 };
+    location.hash = "#/library";
+  } else if (released && state.run.data === d) {   // not deleted after all: show the videos again
+    state.run.filesSig = "";
+    state.run.resultFor = null;
+    loadRun();
+  }
 }
 
 /* ------------------------------------------------------------------ one run */
@@ -670,6 +844,8 @@ function renderRunHeader(d) {
   if (rv) { $("#dlVideo").href = rv.url; $("#dlVideo").setAttribute("download", rv.name); }
   const active = d.status === "queued" || d.status === "running";
   const cancelling = active && d.progress && d.progress.cancelling;
+  $("#deleteBtn").disabled = d.status === "running";
+  $("#deleteBtn").title = d.status === "running" ? "A running analysis can't be deleted - cancel it first" : "Delete this analysis and its files";
   $("#cancelBtn").hidden = !active;
   $("#cancelBtn").disabled = !!cancelling;
   $("#cancelBtn").textContent = cancelling ? "Cancelling..." : "Cancel analysis";
@@ -827,6 +1003,7 @@ function showResults(r) {
   renderTimeline();
   renderObjectTable();
   renderBouts();
+  renderPlaySections();
 }
 
 function colorFor(label) {
@@ -1012,7 +1189,7 @@ function renderObjectTable() {
         el("div", { class: "play", style: `width:${100 * play / max}%` }),
         el("div", { class: "look", style: `width:${100 * look / max}%` }))),
       el("td", { class: "num", text: fmtSec(play) }),
-      el("td", { class: "num", text: lookPct === null ? "-" : `${Math.round(lookPct)}%` }),
+      el("td", { class: "num", text: fmtSec(look), title: lookPct === null ? "" : `${Math.round(lookPct)}% of the play time with gaze data` }),
       el("td", { class: "num", text: fmtSec(o["Total Gaze Time (s)"]) })));
   }
   if (!rows.length) tbody.append(el("tr", {}, el("td", { colspan: 5, text: "No objects were played with or looked at." })));
@@ -1024,8 +1201,8 @@ function renderObjectTable() {
 function renderBouts() {
   const r = state.result;
   const thead = el("thead", {}, el("tr", {},
-    ...["#", "Start", "Duration", "Played with", "Looking at it", "Looked?", "First look after", "Also looked at"]
-      .map((h, i) => el("th", { class: [0, 2, 4, 6].includes(i) ? "num" : "", text: h }))));
+    ...["#", "Start", "Duration", "Played with", "Looking at it", "Looked?", "Also looked at"]
+      .map((h, i) => el("th", { class: [0, 2, 4].includes(i) ? "num" : "", text: h }))));
   const tbody = el("tbody");
   for (const b of r.bouts) {
     const looked = b["Looked at It?"];
@@ -1038,7 +1215,6 @@ function renderBouts() {
         el("span", { text: b["Object(s) Played With"] }))),
       el("td", { class: "num", text: b["% Time Looking at It"] === null ? "-" : `${Math.round(b["% Time Looking at It"])}%` }),
       el("td", {}, el("span", { class: `pill ${looked === "Yes" ? "yes" : looked === "No" ? "no" : "na"}`, text: looked })),
-      el("td", { class: "num", text: b["Time to First Look (s)"] === null ? "-" : fmtSec(b["Time to First Look (s)"]) }),
       el("td", { text: b["Other Things Looked At"] || "" }));
     tr.addEventListener("click", () => {
       seekVideo(b["Start (s)"]);
@@ -1046,8 +1222,50 @@ function renderBouts() {
     });
     tbody.append(tr);
   }
-  if (!r.bouts.length) tbody.append(el("tr", {}, el("td", { colspan: 8, text: "No play bouts detected." })));
+  if (!r.bouts.length) tbody.append(el("tr", {}, el("td", { colspan: 7, text: "No play bouts detected." })));
   $("#boutTable").replaceChildren(thead, tbody);
+}
+
+/* Play sections by object: one row group per object, spanning its play sections; each section
+   spans the things the child looked at instead (with seconds) and its gaze in / out counts. */
+function renderPlaySections() {
+  const r = state.result;
+  const data = r.play_sections || [];
+  const thead = el("thead", {}, el("tr", {},
+    el("th", { text: "Object" }), el("th", { text: "Play section" }), el("th", { text: "Also looked at" }),
+    el("th", { class: "num", text: "Seconds" }), el("th", { class: "num", text: "Gaze in / out of the object" })));
+  const tbody = el("tbody");
+  const chip = label => el("span", { class: "objname" },
+    el("span", { class: "sw", style: `background:${colorFor(label)}` }), el("span", { text: label }));
+  for (const o of data) {
+    const span = o.sections.reduce((n, s) => n + Math.max(1, s.looked_at.length), 0);
+    o.sections.forEach((s, si) => {
+      const n = Math.max(1, s.looked_at.length);
+      for (let k = 0; k < n; k++) {
+        const tr = el("tr", { class: [si === 0 && k === 0 ? "obj-first" : "", k === 0 ? "sec-first" : ""].join(" ").trim() });
+        if (si === 0 && k === 0) tr.append(el("td", { class: "obj-cell", rowspan: span }, chip(o.object)));
+        if (k === 0) {
+          const cell = el("td", { class: "sec-cell", rowspan: n, title: "Click to jump the review video here" },
+            el("div", { class: "sec-time", text: `${s.start.slice(0, 10)} – ${s.end.slice(0, 10)}` }),
+            el("div", { class: "muted small", text: fmtSec(s.duration_s) + (s.with.length ? ` · together with ${s.with.join(", ")}` : "") }));
+          cell.addEventListener("click", () => {
+            seekVideo(s.start_s);
+            $("#videoCard").scrollIntoView({ behavior: "smooth", block: "center" });
+          });
+          tr.append(cell);
+        }
+        const la = s.looked_at[k];
+        const noGaze = !s.gaze_in && !s.gaze_out;
+        tr.append(
+          el("td", {}, la ? chip(la.label) : el("span", { class: "muted", text: noGaze ? "No gaze data" : "Nothing else" })),
+          el("td", { class: "num", text: la ? fmtSec(la.seconds) : "" }));
+        if (k === 0) tr.append(el("td", { class: "num io-cell", rowspan: n, text: noGaze ? "-" : `${s.gaze_in} in · ${s.gaze_out} out` }));
+        tbody.append(tr);
+      }
+    });
+  }
+  if (!data.length) tbody.append(el("tr", {}, el("td", { colspan: 5, class: "empty", text: "No object was played with." })));
+  $("#sectionTable").replaceChildren(thead, tbody);
 }
 
 

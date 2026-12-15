@@ -20,8 +20,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
+import stat
+import sys
 import threading
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -184,6 +188,45 @@ class RunStore:
 
     def run_dir(self, run_id: str) -> Path:
         return self.runs_dir / run_id
+
+    def rename_run(self, run_id: str, name: str) -> dict | None:
+        """Give a run a new name (the ID stays). None if there is no such run."""
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("The name can't be empty.")
+        if len(name) > 120:
+            raise ValueError("The name is too long (at most 120 characters).")
+        if not self._write("UPDATE runs SET name=? WHERE id=?", (name, run_id)):
+            return None
+        return self.get_run(run_id)
+
+    def delete_run(self, run_id: str) -> str | None:
+        """Delete a run: its history entry, file records and its folder (inputs and outputs).
+        Returns None when everything is gone, or the folder that could not be removed completely
+        (e.g. a file still open in another program); the run is then gone from the history anyway.
+        The caller makes sure the run is not being processed (RunManager.delete)."""
+        folder = self.run_dir(run_id).resolve()
+        if folder.parent != self.runs_dir.resolve() or not run_id or run_id in (".", ".."):
+            raise ValueError("Not a run folder.")
+        if not self._write("DELETE FROM runs WHERE id=?", (run_id,)):   # run_files: ON DELETE CASCADE
+            raise KeyError(run_id)
+        if not folder.exists():
+            return None
+
+        def writable(func, path, _exc):          # read-only files (e.g. copied from a CD) on Windows
+            try:
+                os.chmod(path, stat.S_IWRITE)
+                func(path)
+            except OSError:
+                pass
+
+        handler = {"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}
+        for attempt in range(3):                 # a file released a moment later (e.g. a video stream)
+            shutil.rmtree(folder, **handler)
+            if not folder.exists():
+                return None
+            time.sleep(0.3 * (attempt + 1))
+        return str(folder)
 
     def set_status(self, run_id: str, status: str, error: str | None = None):
         if status not in STATUSES:

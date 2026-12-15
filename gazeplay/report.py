@@ -1,36 +1,16 @@
-"""Excel / CSV / JSON output."""
+"""Excel / JSON output.
+
+The Excel workbook has the Play Bouts and Per Object sheets (and Room Detections when two room cameras
+were analysed). There is no Summary or Timeline sheet: the details are in the summary JSON."""
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
-from .config import (APP_NAME, APP_VERSION, CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE, NO_GAZE,
-                     NO_INTERACTION, NO_OBJECT, OUTSIDE_VIEW)
-from .timeline import COL_MATCH
-
-LABEL_HELP = [
-    ("Interacted Object", "<object name>", "The child's hand is on / holding this object in the room video."),
-    ("Interacted Object", "a + b", "Two objects are in the child's hands at once."),
-    ("Interacted Object", NO_INTERACTION, "Child and hands are visible, but no object is in hand."),
-    ("Interacted Object", HANDS_NOT_VISIBLE, "Child visible, but both hands are hidden from the room camera."),
-    ("Interacted Object", CHILD_NOT_VISIBLE, "No child found in the room video at this moment."),
-    ("Gazed-at Object", "<object name>", "The gaze point falls on (or within the accuracy margin of) this object."),
-    ("Gazed-at Object", NO_OBJECT, "Valid gaze, but not on any of the listed objects."),
-    ("Gazed-at Object", OUTSIDE_VIEW, "Valid gaze, but outside the scene camera's view (often looking down "
-                                      "at the lap or hands); what was looked at cannot be seen."),
-    ("Gazed-at Object", NO_GAZE, "No valid gaze sample (blink, look-away, tracking loss)."),
-    (COL_MATCH, "Yes / No", "Whether the gazed-at object is the object being played with."),
-    (COL_MATCH, "n/a", "Not applicable: the child is not playing with an object, there is no gaze data, "
-                       "or the gaze is outside the camera view."),
-]
-
-
 # Columns kept in the analysis data (the results page and summary use some of them) but left out of
 # the Excel workbook.
-TIMELINE_EXPORT_DROP = ["Eye Movement", "Interaction Confidence", "Gaze Confidence"]
 BOUTS_EXPORT_DROP = ["Time to First Look (s)", "Gaze Data Coverage (%)", "Start (s)"]
 
 
@@ -61,61 +41,19 @@ def summary_rows(metrics: dict) -> list[tuple[str, str]]:
     return rows
 
 
-def write_excel(path: Path, timeline: pd.DataFrame, bouts: pd.DataFrame, per_object: pd.DataFrame,
-                metrics: dict, context: dict,
+def write_excel(path: Path, bouts: pd.DataFrame, per_object: pd.DataFrame,
                 extra_sheets: list[tuple[str, pd.DataFrame]] | None = None) -> Path:
-    """extra_sheets: further tables, written after Per Object (e.g. Room Detections when two room
-    cameras were analysed)."""
+    """Play Bouts and Per Object; extra_sheets: further tables, written after Per Object (e.g. Room
+    Detections when two room cameras were analysed)."""
     path = Path(path)
-    timeline = export_view(timeline, TIMELINE_EXPORT_DROP)
     bouts = export_view(bouts, BOUTS_EXPORT_DROP)
     with pd.ExcelWriter(path, engine="xlsxwriter") as xw:
         wb = xw.book
-        f_title = wb.add_format({"bold": True, "font_size": 16, "font_color": "#1d3557"})
-        f_h2 = wb.add_format({"bold": True, "font_size": 12, "font_color": "#1d3557", "bottom": 1})
-        f_key = wb.add_format({"bold": True, "valign": "top"})
-        f_wrap = wb.add_format({"text_wrap": True, "valign": "top"})
-        f_muted = wb.add_format({"font_color": "#666666", "italic": True})
         f_head = wb.add_format({"bold": True, "bg_color": "#1d3557", "font_color": "#ffffff",
                                 "text_wrap": True, "valign": "vcenter", "border": 1})
         f_yes = wb.add_format({"bg_color": "#d4f1df", "font_color": "#0b6b35"})
         f_no = wb.add_format({"bg_color": "#fbe0dc", "font_color": "#9c2a1b"})
-        f_na = wb.add_format({"font_color": "#999999"})
-        f_big = wb.add_format({"bold": True, "font_size": 12, "valign": "top", "text_wrap": True})
 
-        # ---------------- Summary ----------------
-        ws = wb.add_worksheet("Summary")
-        xw.sheets["Summary"] = ws
-        ws.set_column(0, 0, 46)
-        ws.set_column(1, 1, 90)
-        ws.set_landscape()
-        ws.fit_to_pages(1, 0)
-        ws.hide_gridlines(2)
-        r = 0
-        ws.write(r, 0, f"{APP_NAME} - Results", f_title); r += 1
-        ws.write(r, 0, f"Generated {datetime.now():%Y-%m-%d %H:%M}  |  version {APP_VERSION}", f_muted); r += 2
-        ws.write(r, 0, "Key results", f_h2); ws.write(r, 1, "", f_h2); r += 1
-        for i, (k, v) in enumerate(summary_rows(metrics)):
-            ws.write(r, 0, k, f_key)
-            ws.write(r, 1, v, f_big if i in (1, 2) else f_wrap)
-            r += 1
-        for title, items in context.items():
-            r += 1
-            ws.write(r, 0, title, f_h2); ws.write(r, 1, "", f_h2); r += 1
-            if not items:
-                ws.write(r, 0, "None", f_muted); r += 1
-            for k, v in items:
-                ws.write(r, 0, k, f_key)
-                ws.write(r, 1, v, f_wrap)
-                r += 1
-        r += 1
-        ws.write(r, 0, "What the labels mean", f_h2); ws.write(r, 1, "", f_h2); r += 1
-        for col, lab, meaning in LABEL_HELP:
-            ws.write(r, 0, f"{col}: {lab}", f_key)
-            ws.write(r, 1, meaning, f_wrap)
-            r += 1
-
-        # ---------------- Timeline ----------------
         def table(df: pd.DataFrame, name: str, widths: dict | None = None):
             df.to_excel(xw, sheet_name=name, index=False, startrow=0)
             sh = xw.sheets[name]
@@ -134,15 +72,6 @@ def write_excel(path: Path, timeline: pd.DataFrame, bouts: pd.DataFrame, per_obj
             if len(df):
                 sh.autofilter(0, 0, len(df), len(df.columns) - 1)
             return sh
-
-        sh = table(timeline, "Timeline", {"Timestamp": 14, "Interacted Object": 22, "Gazed-at Object": 22,
-                                          COL_MATCH: 14})
-        if len(timeline):
-            j = list(timeline.columns).index(COL_MATCH)
-            rng = (1, j, len(timeline), j)
-            sh.conditional_format(*rng, {"type": "cell", "criteria": "==", "value": '"Yes"', "format": f_yes})
-            sh.conditional_format(*rng, {"type": "cell", "criteria": "==", "value": '"No"', "format": f_no})
-            sh.conditional_format(*rng, {"type": "cell", "criteria": "==", "value": '"n/a"', "format": f_na})
 
         # ---------------- Play bouts ----------------
         sh = table(bouts, "Play Bouts", {"Other Things Looked At": 45, "Object(s) Played With": 24})

@@ -103,7 +103,7 @@ class Fused:
     labels: dict              # view key -> that view's own label (NO_FRAME_LABEL without a frame)
     seen: dict                # view key -> objects that view saw in the child's hands
     support: dict             # final label part -> view keys that saw it
-    seen_in: str              # which camera(s) the combined label comes from (Timeline sheet)
+    seen_in: str              # which camera(s) the combined label comes from (timeline)
     category: str             # "agree" | "differ" | "only <key>" | "none" (see agreement_stats)
 
     @property
@@ -183,7 +183,7 @@ def room_time_column(view: View) -> str:
 
 
 def add_timeline_columns(df: pd.DataFrame, views: list[View], fused: list[Fused]) -> pd.DataFrame:
-    """Per-camera columns of the Timeline sheet: each extra room video's own time, what each camera
+    """Per-camera columns of the timeline (one row per time point): each extra room video's own time, what each camera
     saw (before combining), and which camera(s) the combined label comes from."""
     df = df.copy()
     cols = list(df.columns)

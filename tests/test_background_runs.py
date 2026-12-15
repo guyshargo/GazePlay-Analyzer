@@ -132,9 +132,10 @@ def test_concurrent_queued_isolated_and_persistent(tmp_path, bad_gaze):
             kinds = {f["kind"]: f for f in r["files"]}
             assert {"pov_video", "room_video", "gaze_data", "excel", "review_video", "summary_json"} <= set(kinds)
             assert kinds["gaze_data"]["name"] == gaze_name
-            xl = app.get(kinds["excel"]["url"], raw=True)
-            summary = " ".join(str(v) for v in pd.read_excel(BytesIO(xl), sheet_name="Summary", header=None).values.ravel())
-            assert gaze_name in summary and objs in summary
+            xl = pd.ExcelFile(BytesIO(app.get(kinds["excel"]["url"], raw=True)))
+            assert xl.sheet_names == ["Play Bouts", "Per Object"]          # no Summary / Timeline sheets
+            details = " ".join(f"{k} {v}" for rows in r["result"]["details"].values() for k, v in rows)
+            assert gaze_name in details and objs in details
         before = {r["id"]: (r["status"], r["finished_at"]) for r in app.get("/api/runs")["runs"]}
 
         # restart: history, original videos and outputs are still there, nothing is re-analysed

@@ -441,6 +441,11 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July", "Augus
           "October", "November", "December"]
 
 
+def default_run_name(when: datetime | None = None) -> str:
+    r"""The name an analysis gets when none is typed: its date and time, DD\MM\YYYY_HH:MM."""
+    return (when or datetime.now()).strftime("%d\\%m\\%Y_%H:%M")
+
+
 def _place(src: Path, dest: Path):
     """Put an uploaded file into the run folder: a hard link when possible (instant, no extra disk
     space, and the run keeps its copy when the upload is removed), otherwise a copy."""
@@ -538,7 +543,9 @@ def run():
     except (TypeError, ValueError) as exc:
         return jsonify(error=str(exc)), 400
     store, manager = runs()
-    name = str(data.get("name") or "").strip()[:120]
+    # the page sends the time of the Run analysis click as the default name (DD\MM\YYYY_HH:MM);
+    # a request without a name gets the time it arrived, in the same format
+    name = str(data.get("name") or "").strip()[:120] or default_run_name()
     sync_used = {"offset": settings.sync_offset_s, "ego_start": settings.ego_start_s,
                  "ego_end": settings.ego_end_s, "room_start": settings.room_start_s,
                  "room_end": settings.room_end_s}
@@ -602,6 +609,58 @@ def get_run(run_id):
     if not run:
         return jsonify(error="Unknown analysis."), 404
     return jsonify(_run_payload(run, detail=True))
+
+
+@app.patch("/api/runs/<run_id>")
+def update_run(run_id):
+    """Change a run's details: for now its name."""
+    store, _ = runs()
+    data = request.get_json(force=True, silent=True) or {}
+    if "name" not in data:
+        return jsonify(error="Nothing to change."), 400
+    try:
+        run = store.rename_run(run_id, str(data.get("name") or ""))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    if not run:
+        return jsonify(error="Unknown analysis."), 404
+    return jsonify(_run_payload(run))
+
+
+def _delete_one(run_id: str) -> dict:
+    _, manager = runs()
+    try:
+        left = manager.delete(run_id)
+    except KeyError:
+        return {"id": run_id, "deleted": False, "error": "Unknown analysis."}
+    except RuntimeError as exc:
+        return {"id": run_id, "deleted": False, "error": str(exc)}
+    out = {"id": run_id, "deleted": True}
+    if left:
+        out["warning"] = f"Some files could not be removed (still in use?). Delete this folder by hand: {left}"
+    return out
+
+
+@app.delete("/api/runs/<run_id>")
+def delete_run(run_id):
+    """Delete a run and its folder: inputs and outputs. A running run must be cancelled first."""
+    res = _delete_one(run_id)
+    if not res["deleted"]:
+        return jsonify(error=res["error"]), 404 if res["error"] == "Unknown analysis." else 409
+    return jsonify(res)
+
+
+@app.post("/api/runs/delete")
+def delete_runs():
+    """Delete several runs: {"ids": [...]}. Each one is deleted or skipped with its reason."""
+    data = request.get_json(force=True, silent=True) or {}
+    ids = data.get("ids")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+        return jsonify(error="No analyses selected."), 400
+    results = [_delete_one(i) for i in dict.fromkeys(ids)]
+    return jsonify(deleted=[r["id"] for r in results if r["deleted"]],
+                   skipped=[r for r in results if not r["deleted"]],
+                   warnings=[r["warning"] for r in results if r.get("warning")])
 
 
 @app.post("/api/runs/<run_id>/cancel")

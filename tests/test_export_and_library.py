@@ -29,17 +29,20 @@ def result():
 
 def test_workbook_sheets_and_columns(result):
     xl = pd.ExcelFile(result["files"]["excel"])
-    assert xl.sheet_names == ["Summary", "Timeline", "Play Bouts", "Per Object"]
-    tl = xl.parse("Timeline")
-    assert list(tl.columns) == ["Timestamp", "Interacted Object", "Gazed-at Object", "Looking at Played Object",
-                                "Time (s)", "Room Video Time (s)", "Gaze X (px)", "Gaze Y (px)",
-                                "Interacted (unsmoothed)", "Gazed-at (unsmoothed)"]
+    assert xl.sheet_names == ["Play Bouts", "Per Object"]            # no Summary or Timeline sheet
     bouts = xl.parse("Play Bouts")
     assert list(bouts.columns) == ["Bout", "Start", "End", "Duration (s)", "Object(s) Played With",
                                    "% Time Looking at It", "Looked at It?", "Other Things Looked At"]
-    summary = xl.parse("Summary", header=None)
-    text = " ".join(str(v) for v in summary.values.ravel())
-    assert "Detection effort" in text and "Detector calls in total" in text and "Accurate" in text
+    # what the Summary sheet used to show is in the summary JSON ("details")
+    saved = json.loads(Path(result["files"]["json"]).read_text())
+    assert {"Synchronisation", "Input files", "Detection effort", "Warnings"} <= set(saved["details"])
+    text = " ".join(f"{k} {v}" for rows in saved["details"].values() for k, v in rows)
+    assert "Detector calls in total" in text and "tobii_scene.mp4" in text
+    # one row per time point: only in memory, not saved anywhere
+    tl = result["timeline"]
+    assert list(tl.columns)[:6] == ["Timestamp", "Interacted Object", "Gazed-at Object", "Looking at Played Object",
+                                    "Time (s)", "Room Video Time (s)"]
+    assert "timeline" not in saved and len(tl) == result["metrics"]["samples"]
 
 
 def test_no_standalone_timeline_file(result):
@@ -50,7 +53,7 @@ def test_no_standalone_timeline_file(result):
 
 
 def test_data_used_by_the_app_is_kept(result):
-    """The results page still uses these bout fields (click-to-seek, 'First look after')."""
+    """Bout fields kept in the data although the workbook leaves them out (click-to-seek uses Start (s))."""
     b = result["bouts"][0]
     for key in ("Start (s)", "Time to First Look (s)", "Gaze Data Coverage (%)"):
         assert key in b

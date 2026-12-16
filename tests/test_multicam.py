@@ -203,17 +203,19 @@ def test_timeline_keeps_each_camera_and_its_timestamps(both):
 
 def test_room_detections_sheet_has_source_and_timestamps(both):
     det = pd.read_excel(both["files"]["excel"], sheet_name="Room Detections", keep_default_na=False)
-    assert list(det.columns) == ["Camera", "Timestamp", "Time (s)", "Video Time (s)", "Child", "Hands",
+    assert list(det.columns) == ["Camera", "Timestamp", "Video Time (s)", "Child", "Hands",
                                  "Objects Detected", "Object(s) in Hand"]
     assert set(det["Camera"]) == {"Room video", "Room video 2"}
     assert not det["Objects Detected"].str.contains(r"\d\.\d{2}", regex=True).any()
+    eye_times = pd.to_timedelta(det["Timestamp"]).dt.total_seconds()
+    assert eye_times.is_monotonic_increasing
     for cam, view in zip(("Room video", "Room video 2"), both["views"]):
         part = det[det["Camera"] == cam]
         assert len(part) == view["keyframes"]
         # each detection's own video timestamp = its time on the shared clock + that video's offset,
         # to within half a frame of that video (25 and 30 fps)
-        assert np.allclose(part["Video Time (s)"] - part["Time (s)"], view["offset_s"], atol=1e-3)
-    assert det["Time (s)"].is_monotonic_increasing
+        part_eye_times = pd.to_timedelta(part["Timestamp"]).dt.total_seconds()
+        assert np.allclose(part["Video Time (s)"] - part_eye_times, view["offset_s"], atol=1e-3)
 
 
 def test_report_sheets_and_summary(both):

@@ -959,8 +959,6 @@ async function openFolder() {
 function showResults(r) {
   state.result = r;
   const m = r.metrics;
-  $("#resultsSub").textContent =
-    `${fmtSec(m.duration_s)} analysed (${m.analysed_from.slice(0, 8)} to ${m.analysed_to.slice(0, 8)}) | objects ${r.object_source}: ${r.objects.join(", ")}`;
 
   // warnings
   const w = $("#warnings");

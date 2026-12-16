@@ -101,7 +101,7 @@
         <div class="drop gdrop" data-kind="gaze" tabindex="0" role="button" aria-label="Add gaze data file">
           <input type="file" accept=".gz,.json,.jsonl,.tsv,.csv,.txt,.xlsx,.xls" hidden>
           <div class="drop-icon">
-            <svg viewBox="0 0 24 24"><path d="M6 2.5h8l4.5 4.5v14.5H6z"/><path d="M14 2.5V7h4.5"/><path d="M9 12h6M9 15.5h6M9 19h4"/></svg>
+            <svg viewBox="0 0 24 24"><path d="M6 2.5h8l4.5 4.5v14.5H6z"/><path d="M14 2.5V7h4.5M9 12h6M9 15.5h6M9 19h4"/></svg>
           </div>
           <div class="gtext">
             <h3>Gaze data</h3>
@@ -165,7 +165,7 @@
           Run analysis
         </button>
         <label class="run-name"><span>Name <span class="optional">optional</span></span>
-          <input id="runName" type="text" maxlength="120" autocomplete="off" placeholder="Empty: the date and time (DD\MM\YYYY_HH:MM)"></label>
+          <input id="runName" type="text" maxlength="120" autocomplete="off" placeholder="Enter session name"></label>
         <p id="runHint" class="muted" aria-live="polite">Add the POV video, a room video and the gaze data, and name the objects to start.</p>
       </div>
     </section>
@@ -175,7 +175,7 @@
       <div class="results-head">
         <div>
           <h2>Library</h2>
-          <p class="muted">Every analysis, past and current. Open one to watch the selected video segments and download its files.</p>
+          <p class="muted">Every analysis, past and current. Open one to review its original videos and download its files.</p>
         </div>
       </div>
       <div class="card lib-card">
@@ -199,7 +199,7 @@
 
     <!-- ================= ONE RUN ================= -->
     <section id="runView" hidden>
-      <a href="#/library" class="back-link">← Library</a>
+      <a href="#/library" class="btn-ghost back-link">← Library</a>
       <div class="results-head">
         <div>
           <h2 id="runTitle">Analysis</h2>
@@ -310,8 +310,8 @@
       </div>
 
       <div class="card">
-        <h3>Video segments</h3>
-        <p class="muted small">Only the selected part of each uploaded video is shown.</p>
+        <h3>Original videos</h3>
+        <p class="muted small">The original uploaded recordings are shown here. Only the selected synchronized intervals were included in the analysis.</p>
         <div class="orig-grid" id="origVideos"></div>
       </div>
 
@@ -356,6 +356,7 @@
   </dialog>
 
   <script src="{{ url_for('static', filename='videosync.js') }}?v={{ version }}"></script>
+  <script src="{{ url_for('static', filename='waveform-refresh.js') }}?v={{ version }}"></script>
   <script src="{{ url_for('static', filename='app.js') }}?v={{ version }}"></script>
 </body>
 </html>

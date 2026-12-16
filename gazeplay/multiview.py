@@ -19,8 +19,8 @@ Combining the views at one time point (`fuse`)
       hidden view never contradicts another view.
     * Contact (an object near one of the child's hands) is positive evidence. The same object name
       seen in contact in two views at the same moment is one finding confirmed by both views: the
-      same moment and the same hand contact make it the same play event. Different object names
-      are never merged: both are kept (up to two objects in hand, as with one camera), so an object
+      same moment and the same hand contact make it the same play event. Different object names are
+      never merged: both are kept (up to two objects in hand, as with one camera), so an object
       hidden from one camera is recovered from the other. An object that one view sees in the hands
       and the other does not is kept as well: a missing detection is not a contradiction.
     * Without any contact, the label is the best one any view could see: "No object in hand" if a
@@ -238,7 +238,7 @@ def extend_bouts(bouts: pd.DataFrame, df: pd.DataFrame, views: list[View], fused
     dur = row_durations(times, dt)
     rows = {c: [] for c in names}
     for _, b in bouts.iterrows():
-        start, length = float(b["Start (s)"]), float(b["Duration (s)"])
+        start, length = float(b["Start (s)" ]), float(b["Duration (s)"])
         idx = [i for i, t in enumerate(times) if start - 1e-6 <= t < start + length - 1e-6]
         objs = interaction_objects(b["Object(s) Played With"])
         total = sum(dur[i] for i in idx) or 1.0
@@ -265,7 +265,7 @@ def detections_table(views: list[View]) -> pd.DataFrame:
             rows.append({
                 "Camera": v.name,
                 "Timestamp": fmt_ts(t_eye),
-                "Time (s)": round(t_eye, 3),
+                "_eye_time": round(t_eye, 3),
                 "Video Time (s)": round(t_vid, 3),
                 "Child": "not visible" if smp.child is None else "visible",
                 "Hands": "" if smp.child is None else ("hidden" if not smp.hands else "visible"),
@@ -273,11 +273,11 @@ def detections_table(views: list[View]) -> pd.DataFrame:
                 "Object(s) in Hand": smp.label if smp.contacts else "",
                 "_order": order,
             })
-    cols = ["Camera", "Timestamp", "Time (s)", "Video Time (s)", "Child", "Hands", "Objects Detected",
+    cols = ["Camera", "Timestamp", "Video Time (s)", "Child", "Hands", "Objects Detected",
             "Object(s) in Hand"]
     if not rows:
         return pd.DataFrame(columns=cols)
-    out = pd.DataFrame(rows).sort_values(["Time (s)", "_order"], kind="stable")
+    out = pd.DataFrame(rows).sort_values(["_eye_time", "_order"], kind="stable")
     return out[cols].reset_index(drop=True)
 
 

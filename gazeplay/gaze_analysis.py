@@ -18,7 +18,6 @@ class GazeSample:
     gaze: tuple | None = None          # (x, y) in frame pixels
     movement: str | None = None
     distance_px: float | None = None   # 0 = inside the object outline
-    confidence: float = 0.0
     objects: list = field(default_factory=list)
     crop: tuple | None = None
     hit: Detection | None = None
@@ -101,9 +100,8 @@ class GazeAnalyzer:
         tol = self.s.gaze_tolerance * w
         hit, dist = pick_gazed_object((gx, gy), dets, tol)
         if hit is None:
-            return GazeSample(t, NO_OBJECT, (gx, gy), movement, None, 0.0, dets, crop, detected=detected)
-        conf = hit.conf * (1.0 - 0.5 * (dist / tol if tol > 0 else 0.0))
-        return GazeSample(t, hit.label, (gx, gy), movement, dist, float(conf), dets, crop, hit, detected)
+            return GazeSample(t, NO_OBJECT, (gx, gy), movement, None, dets, crop, detected=detected)
+        return GazeSample(t, hit.label, (gx, gy), movement, dist, dets, crop, hit, detected)
 
     def process(self, frame: np.ndarray, t: float, gaze) -> GazeSample:
         """Detect and label in one step (every time point is a keyframe)."""

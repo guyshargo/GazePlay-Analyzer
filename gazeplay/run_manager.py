@@ -14,6 +14,7 @@ import queue as queue_mod
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from dataclasses import fields
 from pathlib import Path
 
@@ -71,6 +72,12 @@ class RunManager:
             self._wake.set()
             if wait_s > 0 and self._started:
                 self._pass_cv.wait_for(lambda: self._done_no >= need, timeout=wait_s)
+
+    @contextmanager
+    def staging(self):
+        """Keep the dispatcher from launching a queued run until its inputs are in place."""
+        with self._lock:
+            yield
 
     def cancel(self, run_id: str) -> bool:
         with self._lock:

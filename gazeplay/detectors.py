@@ -25,7 +25,6 @@ def norm_name(name: str) -> str:
 @dataclass
 class Detection:
     label: str
-    conf: float
     box: np.ndarray                    # [x1, y1, x2, y2] in frame pixels
     polygon: np.ndarray | None = None  # (N, 2) segmentation outline in frame pixels
 
@@ -36,7 +35,7 @@ class Detection:
     def shifted(self, dx: float, dy: float) -> "Detection":
         off = np.array([dx, dy, dx, dy], dtype=np.float32)
         poly = None if self.polygon is None else self.polygon + np.array([dx, dy], dtype=np.float32)
-        return Detection(self.label, self.conf, self.box + off, poly)
+        return Detection(self.label, self.box + off, poly)
 
 
 @dataclass
@@ -57,9 +56,9 @@ def box_iou(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def suppress_cross_class(dets: list[Detection], iou_thr: float = 0.7) -> list[Detection]:
-    """One label per physical object: drop a box that overlaps a more confident one."""
+    """One label per physical object, preserving the detector's original output order."""
     kept: list[Detection] = []
-    for d in sorted(dets, key=lambda d: -d.conf):
+    for d in dets:
         if all(box_iou(d.box, k.box) < iou_thr for k in kept):
             kept.append(d)
     return kept
@@ -228,7 +227,6 @@ class UltralyticsBackend:
         if res.boxes is None or len(res.boxes) == 0:
             return []
         xyxy = res.boxes.xyxy.cpu().numpy().astype(np.float32)
-        conf = res.boxes.conf.cpu().numpy()
         cls = res.boxes.cls.cpu().numpy()
         polys = res.masks.xy if getattr(res, "masks", None) is not None else None
         dets = []
@@ -236,7 +234,7 @@ class UltralyticsBackend:
             poly = None
             if polys is not None and i < len(polys) and len(polys[i]) >= 3:
                 poly = np.asarray(polys[i], dtype=np.float32)
-            dets.append(Detection(name_of(cls[i]), float(conf[i]), xyxy[i], poly))
+            dets.append(Detection(name_of(cls[i]), xyxy[i], poly))
         return suppress_cross_class(dets)
 
     def detect_people(self, image: np.ndarray, imgsz: int) -> list[Person]:

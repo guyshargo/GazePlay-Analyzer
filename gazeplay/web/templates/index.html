@@ -166,7 +166,7 @@
         </button>
         <label class="run-name"><span>Name <span class="optional">optional</span></span>
           <input id="runName" type="text" maxlength="120" autocomplete="off" placeholder="Empty: the date and time (DD\MM\YYYY_HH:MM)"></label>
-        <p id="runHint" class="muted">Add the POV video, a room video and the gaze data, and name the objects to start.</p>
+        <p id="runHint" class="muted" aria-live="polite">Add the POV video, a room video and the gaze data, and name the objects to start.</p>
       </div>
     </section>
 
@@ -175,7 +175,7 @@
       <div class="results-head">
         <div>
           <h2>Library</h2>
-          <p class="muted">Every analysis, past and current. Open one to watch the original videos and download its files.</p>
+          <p class="muted">Every analysis, past and current. Open one to watch the selected video segments and download its files.</p>
         </div>
       </div>
       <div class="card lib-card">
@@ -231,7 +231,10 @@
               <div id="progEta" class="muted small"></div>
             </div>
           </div>
-          <div class="bar"><div id="progBar" class="bar-fill"></div></div>
+          <div class="bar" role="progressbar" aria-label="Session analysis progress"
+               aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="progBar" class="bar-fill"></div>
+          </div>
           <ol id="stageList" class="stages"></ol>
           <div class="progress-actions">
             <details class="log"><summary>Show details</summary><pre id="logBox"></pre></details>
@@ -307,8 +310,8 @@
       </div>
 
       <div class="card">
-        <h3>Original videos</h3>
-        <p class="muted small">The videos as they were uploaded for this analysis.</p>
+        <h3>Video segments</h3>
+        <p class="muted small">Only the selected part of each uploaded video is shown.</p>
         <div class="orig-grid" id="origVideos"></div>
       </div>
 

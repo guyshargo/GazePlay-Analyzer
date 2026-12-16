@@ -28,13 +28,13 @@ from .timeline import (COL_GAZE, COL_INTER, COL_MATCH, COL_T, build_timeline, co
 from .video_io import SampledReader, probe_video
 
 STAGES = [
-    ("load", "Reading files", 0.05),
-    ("objects", "Identifying objects in the room", 0.07),
-    ("room", "Room video: what is the child playing with?", 0.46),
-    ("gaze", "Eye-tracking video: what is the child looking at?", 0.37),
-    ("report", "Combining results and exporting", 0.05),
+    ("load", "Reading files"),
+    ("objects", "Identifying objects in the room"),
+    ("room", "Room video: what is the child playing with?"),
+    ("gaze", "Eye-tracking video: what is the child looking at?"),
+    ("report", "Combining results and exporting"),
 ]
-STAGE_INDEX = {k: i for i, (k, _, _) in enumerate(STAGES)}
+STAGE_LABELS = dict(STAGES)
 
 
 class Cancelled(Exception):
@@ -42,43 +42,85 @@ class Cancelled(Exception):
 
 
 class Progress:
+    """Progress based on completed work units, not fixed percentages assigned to stages."""
+
     def __init__(self, callback=None, cancel: threading.Event | None = None):
         self.callback = callback or (lambda **kw: None)
         self.cancel = cancel
         self.stage = None
-        self.frac = 0.0
         self.eta = None
         self.message = ""
         self.logs: list[str] = []
         self._last_emit = 0.0
         self.t0 = time.time()
+        self.plan: dict[str, float] = {}
+        self.done: dict[str, float] = {}
+        self.total_work = 0.0
+
+    def set_plan(self, plan: dict[str, int | float]):
+        """Set the real work counts once the selected session range is known."""
+        self.plan = {key: max(0.0, float(value)) for key, value in plan.items()}
+        self.total_work = sum(self.plan.values())
+        self.done = {key: min(value, self.plan[key]) for key, value in self.done.items() if key in self.plan}
+        self.emit(force=True)
+
+    def stage_fraction(self) -> float:
+        total = self.plan.get(self.stage, 0.0)
+        if total <= 0:
+            return 0.0
+        return min(1.0, max(0.0, self.done.get(self.stage, 0.0) / total))
 
     def overall(self) -> float:
-        if self.stage is None:
+        if self.total_work <= 0:
             return 0.0
-        i = STAGE_INDEX[self.stage]
-        done = sum(w for _, _, w in STAGES[:i])
-        return min(1.0, done + STAGES[i][2] * self.frac)
+        completed = sum(min(self.done.get(key, 0.0), total) for key, total in self.plan.items())
+        return min(1.0, max(0.0, completed / self.total_work))
 
     def emit(self, force=False):
         now = time.time()
         if force or now - self._last_emit > 0.3:
             self._last_emit = now
-            self.callback(stage=self.stage, stage_frac=self.frac, overall=self.overall(),
+            self.callback(stage=self.stage, stage_frac=self.stage_fraction(), overall=self.overall(),
                           message=self.message, eta_s=self.eta, logs=list(self.logs))
 
     def start(self, stage: str, message: str = ""):
         self.check()
-        self.stage, self.frac, self.message = stage, 0.0, message or dict((k, m) for k, m, _ in STAGES)[stage]
+        self.stage, self.message = stage, message or STAGE_LABELS[stage]
+        self.eta = None
         self.emit(force=True)
 
-    def update(self, frac: float, message: str | None = None, eta: float | None = None):
+    def update(self, frac: float | None = None, message: str | None = None, eta: float | None = None):
         self.check()
-        self.frac = float(min(1.0, max(0.0, frac)))
+        if frac is not None and self.stage in self.plan:
+            total = self.plan[self.stage]
+            target = total * min(1.0, max(0.0, float(frac)))
+            self.done[self.stage] = max(self.done.get(self.stage, 0.0), target)
         if message is not None:
             self.message = message
         self.eta = eta
         self.emit()
+
+    def step(self, stage: str | None = None, message: str | None = None, eta: float | None = None):
+        """Complete one indivisible task in the named stage."""
+        self.check()
+        key = stage or self.stage
+        if key is not None:
+            self.done[key] = self.done.get(key, 0.0) + 1.0
+            if key in self.plan:
+                self.done[key] = min(self.done[key], self.plan[key])
+        if message is not None:
+            self.message = message
+        self.eta = eta
+        self.emit()
+
+    def complete(self, stage: str | None = None, message: str | None = None):
+        key = stage or self.stage
+        if key in self.plan:
+            self.done[key] = self.plan[key]
+        if message is not None:
+            self.message = message
+        self.eta = None
+        self.emit(force=True)
 
     def log(self, msg: str):
         stamp = time.strftime("%H:%M:%S")
@@ -122,8 +164,10 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         if room2_info:
             prog.log(f"Room video 2: {room2_info.width}x{room2_info.height}, {room2_info.fps:.2f} fps, "
                      f"{room2_info.duration:.1f} s")
+        prog.step("load", "Video metadata loaded.")
         gaze = load_gaze(gaze_file, ego_info.width, ego_info.height, ego_info.duration,
                          fixations_only=s.fixations_only, time_offset_s=s.gaze_offset_s)
+        prog.step("load", "Gaze data loaded.")
         warnings += gaze.info.get("warnings", [])
         prog.log(f"Gaze data: {gaze.info['valid_samples']} valid samples at ~{gaze.info['sampling_rate_hz']} Hz, "
                  f"time unit {gaze.info['time_unit']}, coordinates {gaze.info['coordinates']}")
@@ -136,22 +180,24 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         # step of its own); on the command line it may still be found from the sound tracks here
         t_stage = time.time()
         if s.sync_mode == "audio":
-            prog.update(0.6, "Synchronising the two videos from their sound tracks...")
+            prog.update(message="Synchronising the two videos from their sound tracks...")
         sync = resolve_sync(s, ego_video, room_video, prog.log)
-        if sync.method != "audio" or sync.confidence != "low":
+        if sync.message:
             prog.log(sync.message)
-        if sync.confidence == "low" or (s.sync_mode == "audio" and sync.method == "none"):
+        if sync.method == "none":
             warnings.append(sync.message)
+        prog.step("load", "Video synchronisation resolved.")
         offset = sync.offset_s
         multi = room2_info is not None
         views = [View("room", "Room video", room_video, room_info, offset, sync,
                       "Room camera 1" if multi else "Room camera")]
         if multi:
             sync2 = resolve_room2_sync(s, ego_video, room2_video, prog.log)
-            if sync2.method != "audio" or sync2.confidence != "low":
+            if sync2.message:
                 prog.log("Room video 2: " + sync2.message)
-            if sync2.confidence == "low" or (s.sync_mode == "audio" and sync2.method == "none"):
+            if sync2.method == "none":
                 warnings.append("Room video 2: " + sync2.message)
+            prog.step("load", "Second room video synchronisation resolved.")
             views.append(View("room2", "Room video 2", room2_video, room2_info, sync2.offset_s, sync2,
                               "Room camera 2"))
         timing["sync"] = time.time() - t_stage
@@ -186,23 +232,37 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
                      f"analysed part (eye-tracking clock)" if v_end > v_start else
                      f"{v.name}: offset {v.offset_s:+.3f} s, does not overlap the analysed part")
 
+        report_units = 3 + (n + 1 if s.make_review_video else 0)  # combine, Excel, summary; video frames + encode
+        prog.step("load", "Analysis time range prepared.")
+        prog.set_plan({
+            "load": 3 + len(views),       # metadata, gaze file, per-camera sync, and the selected time range
+            "objects": 3 if backend is None else 2,  # backend creation (if needed), configure, prepare
+            "room": n * len(views),
+            "gaze": n,
+            "report": report_units,
+        })
+        prog.complete("load", "Input files and analysis range are ready.")
+
         # 3 ---------------------------------------------------------------- objects
         prog.start("objects")
         t_stage = time.time()
         if backend is None:
             from .detectors import UltralyticsBackend
-            prog.update(0.05, "Loading detection models (first run downloads them)...")
+            prog.update(message="Loading detection models (first run downloads them)...")
             backend = UltralyticsBackend(log=prog.log)
+            prog.step("objects", "Detection backend loaded.")
         if hasattr(backend, "log"):
             backend.log = prog.log
         backend.configure(s)
+        prog.step("objects", "Detection settings configured.")
         vocab, source = list(s.objects), "your list"
         prog.log("Objects to track (your list): " + ", ".join(vocab))
         model_vocab = list(vocab)
         if s.include_people and PERSON_LABEL not in model_vocab:
             model_vocab.append(PERSON_LABEL)
-        prog.update(0.7, "Preparing the object detector for: " + ", ".join(vocab))
+        prog.update(message="Preparing the object detector for: " + ", ".join(vocab))
         backend.prepare_objects(model_vocab)
+        prog.step("objects", "Object detector prepared.")
         palette = color_palette(model_vocab)
         color_bgr = lambda lab: hex_to_bgr(palette.get(lab, "#888888"))  # noqa: E731
         timing["objects"] = time.time() - t_stage
@@ -247,7 +307,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
                                    detected=smp.detected if fr is not None else None)
                 done = vi * n + k + 1
                 rate = (time.time() - t_stage) / done
-                eta = rate * (total_points - done) + rate * 0.7 * n
+                eta = rate * (total_points - done)
                 prog.update(done / total_points, f"{view.name}: {k + 1}/{n} time points", eta)
             room_reader.close()
             if room_store:
@@ -305,7 +365,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
             el = time.time() - t_stage
             rate = el / (k + 1)
             prog.update((k + 1) / n, f"Eye-tracking video: {k + 1}/{n} time points",
-                        rate * (n - k - 1) + 0.02 * n)
+                        rate * (n - k - 1))
         ego_reader.close()
         if ego_store:
             ego_store.close()
@@ -352,6 +412,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
                 f"{v.lower} hands visible {view_stats.get(v.key + '_hands_seen_pct')}%" for v in views)
                 + f"; play seen by both: {view_stats.get('play_both_pct')}%.")
 
+        prog.step("report", "Session results combined.")
         base = _safe_stem(Path(ego_video).stem) or "session"
         files = {}
         detection = {
@@ -373,7 +434,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
                                f"{v.analyzer.object_calls} object" for v in views)
         prog.log(f"Detector calls: {detection['model_calls']} for {n} time points "
                  f"({room_calls}; eye-tracking: {gaze_an.object_calls} object).")
-        prog.update(0.2, "Writing Excel workbook...")
+        prog.update(message="Writing Excel workbook...")
         context = _context_sections(s, ego_video, room_video, gaze_file, ego_info, room_info, gaze,
                                     sync, vocab, source, backend, warnings, timing, time.time() - t_all,
                                     (times[0], times[-1] + dt), detection, views, view_stats)
@@ -381,10 +442,19 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         # details that used to be on a Summary sheet are in the summary JSON ("details")
         files["excel"] = str(write_excel(out_dir / f"{base}_gaze_play_results.xlsx", bouts, per_obj,
                                          extra_sheets))
+        prog.step("report", "Excel workbook saved.")
         if s.make_review_video:
-            prog.update(0.5, "Rendering the side-by-side review video...")
+            prog.update(message="Rendering the side-by-side review video...")
+
+            def report_progress(phase, fraction, message):
+                if phase == "frames":
+                    report_done = 2 + n * fraction
+                else:  # review-video encoding is one additional work unit
+                    report_done = 2 + n + fraction
+                prog.update(report_done / report_units, message)
+
             vid = compose([v.store for v in views], ego_store, out_dir / f"{base}_review.mp4", timeline, palette,
-                          s.sample_rate, prog.log)
+                          s.sample_rate, prog.log, progress_cb=report_progress)
             files["video"] = str(vid) if vid else None
         timing["report"] = time.time() - t_stage
         timing["total"] = time.time() - t_all
@@ -425,7 +495,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         files["json"] = str(write_json(out_dir / f"{base}_summary.json", result))
         result["files"] = files
         result["timeline"] = timeline   # one row per time point: in memory only, not saved to a file
-        prog.update(1.0, "Done")
+        prog.step("report", "Summary JSON saved.")
         prog.log(f"Finished in {timing['total'] / 60:.1f} min. Results saved to {out_dir}")
         return result
     finally:
@@ -498,11 +568,9 @@ def _context_sections(s, ego_video, room_video, gaze_file, ego_info, room_info, 
     ]
     if s.sync_mode == "segments" and s.audio_offset_s is not None:
         sync_rows += [
-            ("Automatic audio sync result", f"{float(s.audio_offset_s):+.3f} s ({s.audio_confidence or 'n/a'} confidence)"),
+            ("Automatic audio sync result", f"{float(s.audio_offset_s):+.3f} s"),
             ("Manual adjustment", f"{sync.offset_s - float(s.audio_offset_s):+.3f} s"),
         ]
-    elif sync.method != "segments":
-        sync_rows.insert(2, ("Confidence", sync.confidence))
     if s.sync_mode == "segments":
         sync_rows += [
             ("Selected eye-tracking segment", f"{_clock(s.ego_start_s or 0)} - {_clock(s.ego_end_s or ego_info.duration)}"),
@@ -519,9 +587,7 @@ def _context_sections(s, ego_video, room_video, gaze_file, ego_info, room_info, 
         ]
         if s.sync_mode == "segments" and s.room2_audio_offset_s is not None and v.key == "room2":
             sync_rows.append((f"{v.name}: automatic audio sync result",
-                              f"{float(s.room2_audio_offset_s):+.3f} s ({s.room2_audio_confidence or 'n/a'} confidence)"))
-        elif vs is not None and vs.method != "segments":
-            sync_rows.append((f"{v.name}: confidence", vs.confidence))
+                              f"{float(s.room2_audio_offset_s):+.3f} s"))
         if window:
             sync_rows.append((f"{v.name}: analysed part on its own clock",
                               f"{_clock(window[0] + v.offset_s)} - {_clock(window[1] + v.offset_s)}"))

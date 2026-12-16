@@ -805,7 +805,7 @@ async function loadRun() {
   if (sig !== R.filesSig) {
     R.filesSig = sig;
     renderRunFiles(d);
-    renderOriginals(d);
+    renderVideoSegments(d);
   }
   const active = d.status === "queued" || d.status === "running";
   $("#runProgress").hidden = !active;
@@ -829,7 +829,6 @@ function renderRunHeader(d) {
   $("#runTitle").textContent = d.display_name;
   const meta = $("#runMeta");
   const bits = [statusBadge(d.status), el("span", { text: `Created ${fmtDateTime(d.created_at)}` })];
-  if (d.name) bits.push(el("span", { text: `ID ${d.id}` }));
   if (d.finished_at && d.started_at) {
     const s = (new Date(d.finished_at) - new Date(d.started_at)) / 1000;
     if (isFinite(s) && s >= 0) bits.push(el("span", { text: `processing time ${fmtSec(s)}` }));
@@ -869,9 +868,19 @@ function renderRunFiles(d) {
     group("Outputs", outputs, d.status === "completed" ? "No output files." : "The outputs appear here when the analysis has finished."));
 }
 
-function renderOriginals(d) {
+function renderVideoSegments(d) {
   const box = $("#origVideos");
   const byKind = Object.fromEntries(d.files.map(f => [f.kind, f]));
+  const sync = d.sync_used || {};
+  const ranges = {
+    pov_video: [sync.ego_start, sync.ego_end],
+    room_video: [sync.room_start, sync.room_end],
+    room2_video: sync.room2 ? [sync.room2.room_start, sync.room2.room_end] : null,
+  };
+  const segmentUrl = (url, range) => {
+    if (!range || !range.every(Number.isFinite) || range[1] <= range[0]) return url;
+    return `${url}#t=${Math.max(0, range[0]).toFixed(3)},${range[1].toFixed(3)}`;
+  };
   const kinds = [["pov_video", "pov_preview", "POV / eye-tracking video", "ego"], ["room_video", "room_preview", "Room video", "room"]];
   if (byKind.room2_video) kinds.push(["room2_video", "room2_preview", "Room video 2", "room2"]);
   box.classList.toggle("three", kinds.length === 3);
@@ -883,13 +892,14 @@ function renderOriginals(d) {
     const video = el("video", { controls: "", preload: "metadata", playsinline: "" });
     const msg = el("p", { class: "muted small", hidden: "" });
     let triedPreview = false;
+    const range = ranges[k];
     video.addEventListener("error", () => {
-      if (byKind[pk] && !triedPreview) { triedPreview = true; video.src = byKind[pk].inline_url; return; }
+      if (byKind[pk] && !triedPreview) { triedPreview = true; video.src = segmentUrl(byKind[pk].inline_url, range); return; }
       video.hidden = true;
       msg.hidden = false;
       msg.replaceChildren("This video format can't be played in the browser. ", el("a", { href: f.url, download: f.name, text: "Download it" }), " to watch it.");
     });
-    video.src = f.inline_url;
+    video.src = segmentUrl(f.inline_url, range);
     cell.append(video, msg);
     return cell;
   });
@@ -905,9 +915,12 @@ function buildStageList() {
 function renderProgress(d) {
   const s = d.progress || {};
   const queued = d.status === "queued";
-  const p = Math.round(100 * (s.overall || 0));
+  const p = Math.max(0, Math.min(100, Math.round(100 * (s.overall || 0))));
   $("#progTitle").textContent = queued ? "Waiting in the queue..." : "Analysing this session...";
   $("#progBar").style.width = `${p}%`;
+  const progressBar = $("#progBar").parentElement;
+  progressBar.setAttribute("aria-valuenow", String(p));
+  progressBar.setAttribute("aria-valuetext", queued ? "Waiting in the queue" : `${p}% complete`);
   $("#progPct").textContent = queued ? "" : `${p}%`;
   $("#progMessage").textContent = s.message || "";
   $("#progEta").textContent = queued ? "" : fmtEta(s.eta_s);
@@ -917,7 +930,7 @@ function renderProgress(d) {
     li.classList.toggle("done", !queued && cur >= 0 && i < cur);
     li.classList.toggle("active", !queued && i === cur);
     const sub = $(".sub", li);
-    sub.textContent = (i === cur && ["room", "gaze"].includes(s.stage)) ? `${Math.round(100 * (s.stage_frac || 0))}%` : "";
+    sub.textContent = i === cur ? `${Math.round(100 * (s.stage_frac || 0))}%` : "";
   });
   const box = $("#logBox");
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
@@ -973,7 +986,7 @@ function showResults(r) {
   const sgn = o => (o >= 0 ? "+" : "");
   const room2 = views.length > 1 ? views[1] : null;
   const extra = room2 ? ` (room 2: ${sgn(room2.offset_s)}${room2.offset_s.toFixed(sync.method === "segments" ? 3 : 2)} s)` : "";
-  const syncTxt = (sync.method === "audio" ? `Videos synced from sound: ${sgn(sync.offset_s)}${sync.offset_s.toFixed(2)} s (${sync.confidence})`
+  const syncTxt = (sync.method === "audio" ? `Videos synced from sound: ${sgn(sync.offset_s)}${sync.offset_s.toFixed(2)} s`
     : sync.method === "segments" ? `Confirmed sync: ${sgn(sync.offset_s)}${sync.offset_s.toFixed(3)} s`
     : sync.method === "manual" ? `Manual offset ${sync.offset_s.toFixed(2)} s` : "No sync offset applied") + extra;
   const hero = el("div", { class: "stat hero" },

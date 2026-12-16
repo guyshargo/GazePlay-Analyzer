@@ -7,14 +7,14 @@
    Single source of truth (so the timelines can never disagree):
        offset of each room video   that room video's time = eye-tracking time + its offset
        egoStart, egoEnd            the analysed part on the eye-tracking clock
-   The markers of every room video are always derived: start = egoStart + its offset, end = egoEnd +
-   its offset. Moving a marker on any timeline therefore moves its partners on the other timelines.
+    In linked mode, room markers are derived from egoStart/egoEnd and each room's offset. With
+    independent movement enabled, dragging either marker repositions that video's whole segment.
    The analysed part has to lie inside every video.
 
    Workflow: the POV video and a room video uploaded -> automatic audio sync of that pair starts in
    the background (once per pair; each room video is synchronised with the POV video on its own) ->
-   timelines become active -> user fine-tunes the markers, or aligns a room video by eye ("Move the
-   videos separately", then "Use the current frames as the same moment") -> Confirm locks the
+   timelines become active -> user fine-tunes the markers, or moves one video's selected segment
+   independently -> Confirm locks the
    settings (Edit unlocks them). Manual changes never restart the audio sync, and the analysis receives only the
    confirmed values. Adding, replacing or removing a video asks for a new confirmation; the other
    videos keep their offsets. */
@@ -31,7 +31,7 @@
     key: null,              // "egoId|roomId" of the pair the state below belongs to
     sync: "none",           // none (no video) | running (audio sync) | ready
     step: "", progress: 0,
-    audio: null,            // {available, offset, confidence, message}
+    audio: null,            // {available, offset, message}
     offset: 0, poll: null,
   });
 
@@ -45,10 +45,10 @@
     locked: false,          // true once confirmed (until Edit)
     confirmed: null,        // last confirmed settings, sent to the analysis
     confirmedFor: null,     // upload ids they belong to
-    separate: false,        // "move the videos separately" (align by eye)
+    separate: false,        // allow each video's selected segment to be repositioned independently
     dur: { ego: 0, room: 0, room2: 0 }, fps: { ego: 25, room: 25, room2: 25 },
     vids: {}, stages: {}, tls: {}, thumbs: {}, waves: {}, waveFor: {}, srcId: {},
-    raf: null, errorMsg: { room: "", room2: "" },
+    raf: null,
   };
 
   /* ---------------------------------------------------------------- helpers */
@@ -241,9 +241,9 @@
         el("canvas", { class: "tl-film" }), el("canvas", { class: "tl-wave" }),
         el("div", { class: "tl-shade l" }), el("div", { class: "tl-shade r" }), el("div", { class: "tl-range" }),
         el("div", { class: "tl-mark s", tabindex: "0", role: "slider", "aria-label": `Analysis start in the ${NAMES[v]}`,
-          title: "Analysis start - drag to move (the other videos' markers follow)" }, el("span", { class: "tl-flag", text: "START" })),
+          title: "Analysis start - drag to move" }, el("span", { class: "tl-flag", text: "START" })),
         el("div", { class: "tl-mark e", tabindex: "0", role: "slider", "aria-label": `Analysis end in the ${NAMES[v]}`,
-          title: "Analysis end - drag to move (the other videos' markers follow)" }, el("span", { class: "tl-flag", text: "END" })),
+          title: "Analysis end - drag to move" }, el("span", { class: "tl-flag", text: "END" })),
         el("div", { class: "tl-head" }),
         el("div", { class: "tl-ph" }, el("span", { class: "spin" }), el("span", { class: "tl-ph-text" }))),
       el("div", { class: "tl-ticks" }),
@@ -266,7 +266,7 @@
       pauseAll();
       const move = ev => {
         const t = timeAtX(ev.clientX);
-        if (which) { setMarker(which, toEgo(v, t)); showMoment(which === "start" ? VS.egoStart : VS.egoEnd); }
+        if (which) moveMarker(v, which, t);
         else seekFrom(v, t);
         render();
       };
@@ -285,17 +285,16 @@
       if (!active() || !viewReady(v) || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
       e.preventDefault(); e.stopPropagation();
       const which = m.classList.contains("s") ? "start" : "end";
-      const step = (e.shiftKey ? 1 : 1 / VS.fps.ego) * (e.key === "ArrowLeft" ? -1 : 1);
-      setMarker(which, (which === "start" ? VS.egoStart : VS.egoEnd) + step);
-      showMoment(which === "start" ? VS.egoStart : VS.egoEnd);
+      const step = (e.shiftKey ? 1 : 1 / VS.fps[v]) * (e.key === "ArrowLeft" ? -1 : 1);
+      const current = segOf(v)[which === "start" ? 0 : 1];
+      moveMarker(v, which, current + step);
       render();
     }));
     $$("input.tc", tl).forEach(inp => {
       const commit = () => {
         const t = parseTC(inp.value);
         if (!isNaN(t) && active() && viewReady(v)) {
-          setMarker(inp.dataset.pt, toEgo(v, t));
-          showMoment(inp.dataset.pt === "start" ? VS.egoStart : VS.egoEnd);
+          moveMarker(v, inp.dataset.pt, t);
         }
         render();
       };
@@ -420,6 +419,28 @@
     else VS.egoEnd = clamp(egoT, VS.egoStart + MIN_LEN, b.hi);
   }
 
+  function moveMarker(v, which, videoT) {
+    if (!VS.separate) {
+      setMarker(which, toEgo(v, videoT));
+      showMarkers(which);
+      return;
+    }
+    const [start, end] = segOf(v);
+    const current = which === "start" ? start : end;
+    const low = -start;
+    const high = VS.dur[v] - end;
+    const delta = clamp(r3(videoT - current), low, high);
+    if (v === "ego") {
+      VS.egoStart = r3(VS.egoStart + delta);
+      VS.egoEnd = r3(VS.egoEnd + delta);
+      for (const room of readyRooms()) VS.rooms[room].offset = r3(VS.rooms[room].offset - delta);
+    } else {
+      VS.rooms[v].offset = r3(VS.rooms[v].offset + delta);
+    }
+    VS.fit = bounds();
+    showMarkers(which, v);
+  }
+
   /* Fit the markers to the current valid range: the first time the whole range; afterwards markers
      sitting at the very start / end of the previous range stay there ("analyse everything"), the
      others stay where they are (inside the new range). */
@@ -438,21 +459,6 @@
       VS.egoEnd = e;
     }
     VS.fit = nb;
-  }
-
-  function setOffset(v, o) {
-    o = r3(o);
-    if (!isFinite(o) || !offsetIsValid(v, o)) {
-      VS.errorMsg[v] = `An offset of ${isFinite(o) ? fmtOff(o) + " s" : "that value"} leaves less than ${MIN_LEN} s of overlap between the videos.`;
-      renderBar();
-      return false;
-    }
-    VS.errorMsg[v] = "";
-    VS.rooms[v].offset = o;
-    refit();
-    followRooms();
-    render();
-    return true;
   }
 
   /* ---------------------------------------------------------------- automatic audio sync */
@@ -478,7 +484,6 @@
       // a different (or no) pair for this room video: forget what belonged to the old pair
       clearInterval(R.poll);
       Object.assign(R, newRoom(), { key });
-      VS.errorMsg[v] = "";
       changed = true;
       if (f) {
         VS.dur[v] = f.info.duration_s;
@@ -511,7 +516,7 @@
         body: JSON.stringify({ ego: state.files.ego.id, room: state.files[v].id }) });
       if (!r.ok) throw new Error((await r.json()).error || "could not start");
     } catch (err) {
-      if (key === R.key) finishAudioSync(v, key, { available: false, offset_s: 0, confidence: "none",
+      if (key === R.key) finishAudioSync(v, key, { available: false, offset_s: 0,
         message: `Automatic synchronisation could not start (${err.message}). The offset starts at 0 s - align the videos by eye.` });
       return;
     }
@@ -536,7 +541,7 @@
     // a late or repeated result can never overwrite the user's adjustments
     const R = VS.rooms[v];
     if (key !== R.key || R.sync !== "running") return;
-    R.audio = { available: !!j.available, offset: r3(j.offset_s || 0), confidence: j.confidence || "none",
+    R.audio = { available: !!j.available, offset: r3(j.offset_s || 0),
       message: j.message || "" };
     let o = R.audio.available ? R.audio.offset : 0;
     if (!offsetIsValid(v, o)) {
@@ -565,6 +570,19 @@
   }
   function showMoment(egoT) { setT("ego", egoT); readyRooms().forEach(v => setT(v, egoT + off(v))); }   // the same moment everywhere
   function seekFrom(v, t) { if (VS.separate) setT(v, t); else showMoment(toEgo(v, t)); }
+  function showMarkers(which, selected = null) {
+    if (VS.separate && selected) {
+      const [start, end] = segOf(selected);
+      setT(selected, which === "start" ? start : end - 1 / VS.fps[selected]);
+      return;
+    }
+    if (VS.separate) {
+      for (const v of ["ego", ...readyRooms()]) {
+        const [start, end] = segOf(v);
+        setT(v, which === "start" ? start : end - 1 / VS.fps[v]);
+      }
+    } else showMoment(which === "start" ? VS.egoStart : VS.egoEnd - 1 / VS.fps.ego);
+  }
   function followRooms() { if (!VS.separate) readyRooms().forEach(v => setT(v, (VS.vids.ego.currentTime || 0) + off(v))); }
   function pauseAll() {
     KINDS.forEach(v => { const x = VS.vids[v]; if (x) { x.pause(); x.playbackRate = 1; } });
@@ -604,18 +622,6 @@
   }
 
   /* ---------------------------------------------------------------- sync bar */
-  function matchButton(v) {
-    const sfx = v === "room" ? "" : "2";
-    return el("button", { id: `matchBtn${sfx}`, type: "button", class: "btn-secondary small-btn",
-      title: `Set the offset of the ${NAMES[v]} so that the frames now shown are the same moment`,
-      text: "Use the current frames as the same moment",
-      onclick: () => {
-        if (!active() || !viewReady(v)) return;
-        const o = VS.vids[v].currentTime - VS.vids.ego.currentTime;
-        if (setOffset(v, o)) { VS.separate = false; followRooms(); render(); }
-      } });
-  }
-
   function buildBar() {
     const bar = $("#syncBar");
     const btn = (id, text, cls, title, onclick) => el("button", { id, type: "button", class: cls, title, text, onclick });
@@ -625,15 +631,13 @@
         el("div", { class: "sb-cell" },
           el("div", { class: "sb-title", text: "Check the alignment" }),
           el("div", { class: "transport" },
-            btn("tpStart", "⏮", "tp", "Go to the start marker (all videos)", () => { pauseAll(); showMoment(VS.egoStart); render(); }),
+            btn("tpStart", "⏮", "tp", "Go to the start marker (all videos)", () => { pauseAll(); showMarkers("start"); render(); }),
             btn("tpBack", "◂", "tp", "One frame back", () => { stepFrames(-1); render(); }),
             btn("tpPlay", "▶ Play both", "tp play", "Play the videos together", () => { playBoth(); render(); }),
             btn("tpFwd", "▸", "tp", "One frame forward", () => { stepFrames(1); render(); }),
-            btn("tpEnd", "⏭", "tp", "Go to the end marker (all videos)", () => { pauseAll(); showMoment(VS.egoEnd - 1 / VS.fps.ego); render(); })),
+            btn("tpEnd", "⏭", "tp", "Go to the end marker (all videos)", () => { pauseAll(); showMarkers("end"); render(); })),
           el("label", { class: "check sep-row" }, el("input", { type: "checkbox", id: "separateChk" }),
-            el("span", { id: "separateText", text: " Move the two videos separately (align by eye)" })),
-          ...ROOMS.map(matchButton),
-          el("div", { class: "sb-help", id: "alignHelp" })),
+            el("span", { id: "separateText", text: " Move the videos separately" }))),
         el("div", { class: "sb-cell sb-confirm" },
           el("div", { class: "sb-title", text: "Synchronisation settings" }),
           el("div", { class: "sb-summary", id: "sbSummary" }),
@@ -643,7 +647,6 @@
             btn("cancelEditBtn", "Cancel changes", "btn-ghost", "Go back to the last confirmed settings", cancelEdit)))));
     $("#separateChk").addEventListener("change", e => {
       VS.separate = e.target.checked && active();
-      VS.errorMsg = { room: "", room2: "" };
       if (!VS.separate) followRooms();
       render();
     });
@@ -660,7 +663,6 @@
         offset: r3(R.offset),
         room_start: r3(VS.egoStart + R.offset), room_end: r3(VS.egoEnd + R.offset),
         audio_offset: R.audio && R.audio.available ? R.audio.offset : null,
-        audio_confidence: R.audio ? R.audio.confidence : null,
       };
       if (v === "room") Object.assign(c, block);
       else c.room2 = block;
@@ -685,7 +687,6 @@
     VS.fit = bounds();
     VS.separate = false;
     VS.locked = true;
-    VS.errorMsg = { room: "", room2: "" };
     showMoment(VS.egoStart);
     render();
   }
@@ -724,15 +725,12 @@
     } else {
       const rooms = present();
       const failed = rooms.filter(v => !(VS.rooms[v].audio || {}).available);
-      const low = rooms.filter(v => (VS.rooms[v].audio || {}).available && VS.rooms[v].audio.confidence === "low");
-      const warn = failed.length || low.length;
-      const conf = v => el("span", { class: `conf ${VS.rooms[v].audio.confidence}`, text: `${VS.rooms[v].audio.confidence} confidence` });
+      const warn = failed.length > 0;
       const body = el("div", {});
       if (!two && !failed.length) {
         const v = rooms[0];
         body.append(el("b", { text: `Audio sync complete: ${audioSentence(v)}.` }),
-          el("span", {}, conf(v), low.length ? " The sound tracks did not match clearly - check carefully with the markers and Play both."
-            : " Check it with the markers and Play both, fine-tune if needed, then confirm."));
+          el("span", { text: " Check it with the markers and Play both, fine-tune if needed, then confirm." }));
       } else if (!two) {
         body.append(el("b", { text: "Automatic synchronisation was not possible." }), el("span", { text: VS.rooms[rooms[0]].audio.message || "" }));
       } else {
@@ -740,7 +738,7 @@
         for (const v of rooms) {
           const a = VS.rooms[v].audio;
           body.append(el("span", { class: "sb-line" }, el("span", { class: `vtag-inline ${v}`, text: TAGS[v] }), " ",
-            ...(a.available ? [`${audioSentence(v)} `, conf(v)] : [a.message || "No usable sound track."])));
+            ...(a.available ? [audioSentence(v)] : [a.message || "No usable sound track."])));
         }
         body.append(el("span", { class: "sb-line", text: warn ? "Check carefully with the markers and Play both, set any offset by hand if needed, then confirm."
           : "Check them with the markers and Play both, fine-tune if needed, then confirm." }));
@@ -760,26 +758,11 @@
       : status === "running" && ready ? "partial" : status;
     renderStatus();
 
-    const help = $("#alignHelp");
-    help.replaceChildren();
-    for (const v of ROOMS) {
-      const sfx = v === "room" ? "" : "2";
-      const vr = viewReady(v);
-      const can = active() && vr;
-      const mb = $(`#matchBtn${sfx}`);
-      mb.hidden = !VS.separate || !vr;
-      mb.disabled = !can;
-      mb.textContent = "Use the current frames as the same moment" + (readyRooms().length > 1 ? ` (${NAMES[v]})` : "");
-      if (VS.errorMsg[v] && can) help.append(el("div", { class: "err-inline", text: VS.errorMsg[v] }));
-    }
     for (const id of ["tpStart", "tpBack", "tpPlay", "tpFwd", "tpEnd"]) $(`#${id}`).disabled = !ready;
     $("#tpPlay").textContent = isPlaying() ? "❚❚ Pause" : (readyRooms().length > 1 ? "▶ Play all" : "▶ Play both");
     const sep = $("#separateChk");
     sep.checked = VS.separate;
     sep.disabled = !active();
-    $("#separateText").textContent = readyRooms().length > 1 ? " Move the videos separately (align by eye)"
-      : " Move the two videos separately (align by eye)";
-
     const sum = $("#sbSummary");
     if (ready) {
       const len = VS.egoEnd - VS.egoStart;

@@ -111,7 +111,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .rec { font-size: 11px; color: var(--good-ink); background: var(--good-soft); border-radius: 99px; padding: 1px 7px; font-weight: 600; }
 
 /* ---------- buttons ---------- */
-.runbar { display: flex; align-items: center; gap: 18px; padding: 4px 4px 0; }
+.runbar { display: grid; grid-template-columns: auto minmax(240px, 320px); align-items: end; gap: 10px 18px; padding: 4px 4px 0; }
 .btn-primary, .btn-secondary, .btn-ghost { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-weight: 600; border-radius: 10px; cursor: pointer; text-decoration: none; transition: background .15s, box-shadow .15s, opacity .15s; }
 .btn-primary { background: var(--accent); color: #fff; border: 0; padding: 12px 22px; font-size: 15px; }
 .btn-primary svg { width: 18px; height: 18px; fill: currentColor; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -300,10 +300,6 @@ table.clickable tbody tr:hover td { background: var(--accent-soft); }
 .spin.big { width: 26px; height: 26px; border-width: 3px; }
 .sb-progress { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: 6px; max-width: 420px; }
 .sb-progress > div { height: 100%; background: var(--accent-2); transition: width .3s; }
-.conf { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 99px; margin-right: 4px; }
-.conf.high { background: var(--good-soft); color: var(--good-ink); }
-.conf.medium { background: var(--warn-soft); color: var(--warn-ink); }
-.conf.low, .conf.none { background: var(--bad-soft); color: #9c2a1b; }
 .sb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }   /* check the alignment | settings and Confirm */
 .syncbar[data-state="waiting"] .sb-grid, .syncbar[data-state="running"] .sb-grid { opacity: .5; }
 .sb-cell { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
@@ -311,8 +307,6 @@ table.clickable tbody tr:hover td { background: var(--accent-soft); }
 .tp { font: inherit; font-size: 12.5px; height: 32px; padding: 0 9px; border: 1px solid var(--line-strong); background: var(--surface); border-radius: 8px; cursor: pointer; color: var(--text); white-space: nowrap; }
 .tp:hover:not(:disabled) { border-color: var(--accent-2); color: var(--accent); }
 .tp:disabled, .small-btn:disabled, #confirmSyncBtn:disabled { opacity: .45; cursor: not-allowed; }
-.sb-help { font-size: 12.5px; color: var(--text-3); }
-.err-inline { color: #9c2a1b; font-weight: 600; }
 .small-btn { padding: 7px 12px; font-size: 13px; }
 .transport { display: flex; gap: 4px; flex-wrap: wrap; }
 .tp.play { background: var(--accent); color: #fff; border-color: var(--accent); min-width: 104px; }
@@ -348,11 +342,12 @@ table.clickable tbody tr:hover td { background: var(--accent-soft); }
 @media (max-width: 760px) { .topbar { flex-wrap: wrap; gap: 10px; } .tabs { margin-left: 0; } }
 
 /* ---------- run bar: name + background note ---------- */
-.runbar { flex-wrap: wrap; }
 .run-name { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; color: var(--text-2); }
 .run-name input { font: inherit; font-size: 14.5px; width: 260px; border: 1px solid var(--line-strong); border-radius: 10px; padding: 10px 12px; background: var(--surface); }
 .run-name input:focus { outline: none; border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(42, 120, 214, .15); }
+#runHint { grid-column: 1 / -1; margin: 0; min-height: 1.4em; line-height: 1.4; }
 #runHint.err-text { margin: 0; }
+@media (max-width: 760px) { .runbar { grid-template-columns: minmax(0, 1fr); } #runHint { grid-column: 1; } .run-name input { width: 100%; } }
 
 /* ---------- start popup (after Run analysis) ---------- */
 .start-dialog { width: min(520px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 24px 20px; box-shadow: 0 18px 60px rgba(20, 20, 20, .22); color: var(--text); background: var(--surface); }

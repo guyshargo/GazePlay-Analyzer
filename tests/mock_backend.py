@@ -69,7 +69,7 @@ class MockBackend:
             for box, _, m in _blobs(_mask(hsv, ranges), min_area):
                 cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 poly = max(cnts, key=cv2.contourArea).reshape(-1, 2).astype(np.float32)
-                dets.append(Detection(label, 0.9, np.array(box, np.float32), poly))
+                dets.append(Detection(label, np.array(box, np.float32), poly))
         return dets
 
     def detect_people(self, image, imgsz):

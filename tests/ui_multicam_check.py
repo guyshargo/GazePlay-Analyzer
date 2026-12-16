@@ -54,13 +54,18 @@ with sync_playwright() as p:
         pg.input_value(f".tl[data-v={v}] input[data-pt={pt}]").split(":"))))
     upload = lambda kind, name: pg.set_input_files(f".drop[data-kind={kind}] input[type=file]", D + name)
 
+    def tc(seconds):
+        return f"{int(seconds // 60):02d}:{seconds % 60:05.2f}"
+
     def align(v, offset):
-        """Align a room video by eye: show the matching moment in it, then use the current frames."""
+        """Move one room video's selected segment without moving the other timelines."""
         pg.check("#separateChk")
-        pg.evaluate(f"(() => {{ const s = VideoSync._state; s.vids['{v}'].currentTime = s.vids.ego.currentTime + {offset}; }})()")
+        target = shown("ego", "start") + offset
+        field = pg.locator(f".tl[data-v={v}] input[data-pt=start]")
+        field.fill(tc(target)); field.press("Enter")
         pg.wait_for_timeout(300)
-        pg.click("#matchBtn" + ("2" if v == "room2" else ""))
-        pg.wait_for_timeout(300)
+        pg.uncheck("#separateChk")
+        pg.wait_for_timeout(150)
     pg.goto(URL + "#/new")
     pg.evaluate("localStorage.clear()")
     pg.reload()
@@ -112,13 +117,9 @@ with sync_playwright() as p:
     check(abs(s["t"][2] - (s["t"][0] + s["off2"])) < 0.03 and abs(s["t"][1] - (s["t"][0] + s["off1"])) < 0.03,
           f"all three videos show the same moment {s['t']}")
     align("room2", 4.1)
-    check(abs(S()["off2"] - 4.1) < 1e-9 and abs(S()["off1"] - s["off1"]) < 1e-9, "room 2 aligned by eye; room 1 offset unchanged")
-    pg.check("#separateChk")
-    pg.evaluate("(() => { const s = VideoSync._state; s.vids.ego.currentTime = 69.5; s.vids.room2.currentTime = 0; })()")
-    pg.wait_for_timeout(300)
-    pg.click("#matchBtn2"); pg.wait_for_timeout(300)
-    check(abs(S()["off2"] - 4.1) < 1e-9 and pg.locator("#alignHelp .err-inline").is_visible(), "impossible room 2 alignment refused")
-    pg.uncheck("#separateChk"); pg.wait_for_timeout(200)
+    check(abs(S()["off2"] - 4.1) < 1e-9 and abs(S()["off1"] - s["off1"]) < 1e-9, "room 2 segment moved independently; room 1 stayed put")
+    check(pg.locator("#matchBtn, #matchBtn2, #alignHelp").count() == 0,
+          "the separate-movement checkbox does not reveal extra alignment boxes")
     pg.click("#confirmSyncBtn"); pg.wait_for_timeout(200)
     conf = pg.evaluate("VideoSync.getConfirmed()")
     check(conf["room2"]["offset"] == 4.1 and conf["offset"] == s["off1"] and conf["ego_start"] == 5.0
@@ -175,7 +176,7 @@ with sync_playwright() as p:
     print("\n6. Results, library and links (new and old IDs)")
     pg.goto(URL + f"#/runs/{rid}")
     pg.wait_for_selector("#resultsBlock:not([hidden])", timeout=240000)
-    check(pg.locator("#origVideos video").count() == 3, "three original videos")
+    check(pg.locator("#origVideos video").count() == 3, "three video-segment previews")
     kinds = pg.evaluate("state.run.data.files.map(f => f.kind)")
     check("room2_video" in kinds and pg.locator(".callout.info").count() == 1, f"room video 2 stored, cameras summary shown {kinds}")
     pg.screenshot(path=str(OUT / "m4_results.png"), full_page=True)

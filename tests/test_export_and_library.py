@@ -40,6 +40,7 @@ def test_workbook_sheets_and_columns(result):
     assert "Detector calls in total" in text and "tobii_scene.mp4" in text
     # one row per time point: only in memory, not saved anywhere
     tl = result["timeline"]
+    assert not {"Interaction Confidence", "Gaze Confidence"} & set(tl.columns)
     assert list(tl.columns)[:6] == ["Timestamp", "Interacted Object", "Gazed-at Object", "Looking at Played Object",
                                     "Time (s)", "Room Video Time (s)"]
     assert "timeline" not in saved and len(tl) == result["metrics"]["samples"]

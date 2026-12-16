@@ -36,15 +36,15 @@ def views(fps=(25.0, 30.0), offsets=(7.3, 4.1)):
             View("room2", "Room video 2", "b.mp4", SimpleNamespace(fps=fps[1]), offsets[1])]
 
 
-def obs(v: View, t: float, label=NO_INTERACTION, contacts=(), frame=True, dt_frame=0.0, conf=0.6):
+def obs(v: View, t: float, label=NO_INTERACTION, contacts=(), frame=True, dt_frame=0.0):
     """What camera v saw at eye-tracking time t (its frame time = t + offset, unless shifted)."""
     tr = t + v.offset_s
     if not frame:
         return RoomSample(tr, CHILD_NOT_VISIBLE, detected=False, has_frame=False)
-    contacts = [(lab, d, sc) for lab, d, sc in contacts]
+    contacts = [(lab, d) for lab, d in contacts]
     if contacts:
         label = " + ".join(sorted(c[0] for c in contacts))
-    return RoomSample(tr, label, objects_in_hand=tuple(sorted(c[0] for c in contacts)), confidence=conf,
+    return RoomSample(tr, label, objects_in_hand=tuple(sorted(c[0] for c in contacts)),
                       contacts=contacts, t_frame=tr + dt_frame, t_detected=tr + dt_frame)
 
 
@@ -55,37 +55,36 @@ def fused(a, b, t=10.0, vs=None):
 
 
 def test_same_object_in_both_views_is_one_confirmed_finding():
-    f = fused(lambda v, t: obs(v, t, contacts=[("ball", 0.10, 0.7)]),
-              lambda v, t: obs(v, t, contacts=[("ball", 0.05, 0.6)]))
+    f = fused(lambda v, t: obs(v, t, contacts=[("ball", 0.10)]),
+              lambda v, t: obs(v, t, contacts=[("ball", 0.05)]))
     assert f.sample.label == "ball" and f.sample.objects_in_hand == ("ball",)
     assert f.confirmed == {"ball"} and f.seen_in == "both cameras" and f.category == "agree"
-    assert f.sample.confidence == pytest.approx(1 - 0.3 * 0.4)        # agreement raises the confidence
     assert f.sample.contacts[0][1] == pytest.approx(0.05)              # nearest hand of the two views
 
 
 def test_hidden_hands_in_one_view_are_recovered_from_the_other():
     f = fused(lambda v, t: obs(v, t, label=HANDS_NOT_VISIBLE),
-              lambda v, t: obs(v, t, contacts=[("block", 0.1, 0.8)]))
+              lambda v, t: obs(v, t, contacts=[("block", 0.1)]))
     assert f.sample.label == "block" and f.seen_in == "room video 2" and f.category == "only room2"
     assert f.labels == {"room": HANDS_NOT_VISIBLE, "room2": "block"}
 
 
 def test_a_missing_detection_is_not_a_contradiction():
-    f = fused(lambda v, t: obs(v, t, contacts=[("ball", 0.1, 0.8)]),
+    f = fused(lambda v, t: obs(v, t, contacts=[("ball", 0.1)]),
               lambda v, t: obs(v, t, label=NO_INTERACTION))              # hands visible, nothing found
     assert f.sample.label == "ball" and f.seen_in == "room video" and f.category == "differ"
 
 
 def test_different_objects_are_not_merged():
-    f = fused(lambda v, t: obs(v, t, contacts=[("ball", 0.1, 0.8)]),
-              lambda v, t: obs(v, t, contacts=[("block", 0.1, 0.8)]))
+    f = fused(lambda v, t: obs(v, t, contacts=[("ball", 0.1)]),
+              lambda v, t: obs(v, t, contacts=[("block", 0.1)]))
     assert f.sample.label == "ball + block" and f.confirmed == set()
     assert f.seen_in == "ball: room video; block: room video 2"
 
 
 def test_confirmed_objects_rank_first():
-    f = fused(lambda v, t: obs(v, t, contacts=[("car", 0.01, 0.9), ("ball", 0.2, 0.5)]),
-              lambda v, t: obs(v, t, contacts=[("ball", 0.25, 0.5), ("block", 0.02, 0.9)]))
+    f = fused(lambda v, t: obs(v, t, contacts=[("car", 0.01), ("ball", 0.2)]),
+              lambda v, t: obs(v, t, contacts=[("ball", 0.25), ("block", 0.02)]))
     # ball: confirmed by both views (first); then the nearest single-view contact (car 0.01 < block 0.02)
     assert f.sample.objects_in_hand == ("ball", "car") and f.confirmed == {"ball"}
     assert f.seen_in == "ball: both cameras; car: room video"
@@ -95,8 +94,8 @@ def test_views_without_a_frame_or_with_a_frame_far_in_time_give_no_evidence():
     f = fused(lambda v, t: obs(v, t, frame=False), lambda v, t: obs(v, t, label=NO_INTERACTION))
     assert f.sample.label == NO_INTERACTION and f.seen_in == "room video 2" and f.labels["room"] == "No video frame"
     # room 2 runs at 30 fps: its frame may be up to half a frame (16.7 ms) from the moment, not more
-    ok = fused(lambda v, t: obs(v, t, frame=False), lambda v, t: obs(v, t, contacts=[("ball", .1, .8)], dt_frame=0.015))
-    far = fused(lambda v, t: obs(v, t, frame=False), lambda v, t: obs(v, t, contacts=[("ball", .1, .8)], dt_frame=0.05))
+    ok = fused(lambda v, t: obs(v, t, frame=False), lambda v, t: obs(v, t, contacts=[("ball", .1)], dt_frame=0.015))
+    far = fused(lambda v, t: obs(v, t, frame=False), lambda v, t: obs(v, t, contacts=[("ball", .1)], dt_frame=0.05))
     assert ok.sample.label == "ball"
     assert far.states["room2"] == OFF_TIME and far.sample.label == CHILD_NOT_VISIBLE and far.seen_in == "-"
 
@@ -207,6 +206,7 @@ def test_room_detections_sheet_has_source_and_timestamps(both):
     assert list(det.columns) == ["Camera", "Timestamp", "Time (s)", "Video Time (s)", "Child", "Hands",
                                  "Objects Detected", "Object(s) in Hand"]
     assert set(det["Camera"]) == {"Room video", "Room video 2"}
+    assert not det["Objects Detected"].str.contains(r"\d\.\d{2}", regex=True).any()
     for cam, view in zip(("Room video", "Room video 2"), both["views"]):
         part = det[det["Camera"] == cam]
         assert len(part) == view["keyframes"]
@@ -250,7 +250,7 @@ def test_confirmed_segments_with_two_rooms(data):
     """The app's confirmed sync: each room video on the eye-tracking clock by its own offset."""
     res = analyse(data, "out_multicam_seg", sync_mode="segments", ego_start_s=5.0, ego_end_s=50.0,
                   sync_offset_s=7.3, room_start_s=12.3, room_end_s=57.3, room2_offset_s=4.1,
-                  room2_audio_offset_s=4.11, room2_audio_confidence="high")
+                  room2_audio_offset_s=4.11)
     df = timeline(res)
     assert abs(df["Time (s)"].min() - 5.0) < 1e-6 and df["Time (s)"].max() < 50.0
     assert np.allclose(df["Room Video 2 Time (s)"] - df["Time (s)"], 4.1, atol=1e-6)

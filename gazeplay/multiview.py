@@ -26,8 +26,8 @@ Combining the views at one time point (`fuse`)
     * Without any contact, the label is the best one any view could see: "No object in hand" if a
       view saw the hands free, else "Hands not visible", else "Child not visible".
     Objects confirmed by more views rank first, then the one nearest to a hand (in torso lengths,
-    which compare across cameras), then the most confident. A finding's confidence combines its
-    views (1 - product of (1 - score)), so agreement raises it.
+    which compare across cameras). Agreement between cameras is reported as supporting evidence,
+    without assigning an additional confidence score.
 
 With a single room video none of this is used: the analysis is exactly the one-camera workflow.
 """
@@ -135,18 +135,17 @@ def fuse(views: list[View], i: int, t: float) -> Fused:
     for v in views:
         if states[v.key] != CONTACT:
             continue
-        for lab, dist, score in v.samples[i].contacts:
-            a = agg.setdefault(lab, {"views": [], "miss": 1.0, "dist": float("inf")})
+        for lab, dist in v.samples[i].contacts:
+            a = agg.setdefault(lab, {"views": [], "dist": float("inf")})
             a["views"].append(v.key)
-            a["miss"] *= 1.0 - float(score)
             a["dist"] = min(a["dist"], float(dist))
     t_room = t + views[0].offset_s
     if agg:
-        ranked = sorted(agg.items(), key=lambda kv: (-len(kv[1]["views"]), kv[1]["dist"], kv[1]["miss"]))[:2]
+        ranked = sorted(agg.items(), key=lambda kv: (-len(kv[1]["views"]), kv[1]["dist"]))[:2]
         objs = tuple(sorted(lab for lab, _ in ranked))
-        contacts = [(lab, a["dist"], 1.0 - a["miss"]) for lab, a in ranked]
+        contacts = [(lab, a["dist"]) for lab, a in ranked]
         sample = RoomSample(t_room, MULTI_SEP.join(objs), objects_in_hand=objs,
-                            confidence=float(max(c[2] for c in contacts)), contacts=contacts)
+                            contacts=contacts)
         support = {lab: list(a["views"]) for lab, a in ranked}
         groups = {tuple(sorted(set(support[o]))) for o in objs}
         seen_in = (_who(support[objs[0]], views) if len(groups) == 1
@@ -158,8 +157,7 @@ def fuse(views: list[View], i: int, t: float) -> Fused:
             if who:
                 label = lab
                 break
-        conf = max((float(v.samples[i].confidence) for v in views if v.key in who), default=0.0)
-        sample = RoomSample(t_room, label, confidence=conf, has_frame=bool(who))
+        sample = RoomSample(t_room, label, has_frame=bool(who))
         support = {label: who}
         seen_in = _who(who, views)
 
@@ -271,7 +269,7 @@ def detections_table(views: list[View]) -> pd.DataFrame:
                 "Video Time (s)": round(t_vid, 3),
                 "Child": "not visible" if smp.child is None else "visible",
                 "Hands": "" if smp.child is None else ("hidden" if not smp.hands else "visible"),
-                "Objects Detected": ", ".join(f"{d.label} {d.conf:.2f}" for d in sorted(smp.objects, key=lambda d: -d.conf)),
+                "Objects Detected": ", ".join(sorted(d.label for d in smp.objects)),
                 "Object(s) in Hand": smp.label if smp.contacts else "",
                 "_order": order,
             })

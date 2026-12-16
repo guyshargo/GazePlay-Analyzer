@@ -84,13 +84,11 @@ class Settings:
     room_end_s: float | None = None
     sync_offset_s: float | None = None     # the offset the user confirmed (room = ego + offset)
     audio_offset_s: float | None = None    # what the automatic audio sync found (for the report)
-    audio_confidence: str | None = None
     # Optional second room video (another camera angle), on its own clock: room2 = ego + room2_offset_s.
     # None = find it from the sound tracks (command line, sync_mode "audio"); the app always sends
     # the offset the user confirmed. The analysed part is the one above, on the eye-tracking clock.
     room2_offset_s: float | None = None
     room2_audio_offset_s: float | None = None
-    room2_audio_confidence: str | None = None
     room2_start_s: float | None = None     # the analysed part on the room-video-2 clock (for the report)
     room2_end_s: float | None = None
 

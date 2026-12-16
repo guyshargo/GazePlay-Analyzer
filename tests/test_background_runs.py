@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from io import BytesIO
@@ -19,15 +20,41 @@ import pandas as pd
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from gazeplay.run_manager import RunManager  # noqa: E402
+from gazeplay.runs import RunStore  # noqa: E402
 DATA = ROOT / "tests" / "synthetic"
-SYNC = {"confirmed": True, "offset": 7.3, "ego_start": 5.0, "ego_end": 30.0, "audio_offset": 7.3,
-        "audio_confidence": "high"}
+SYNC = {"confirmed": True, "offset": 7.3, "ego_start": 5.0, "ego_end": 30.0, "audio_offset": 7.3}
 
 
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def test_dispatcher_waits_for_input_staging(tmp_path):
+    """A queued run must not be visible to the dispatcher until its files are recorded."""
+    store = RunStore(tmp_path)
+    manager = RunManager(store, max_concurrent=1)
+    launched = []
+    manager._launch = lambda run_id: launched.append(run_id)
+    attempting_dispatch = threading.Event()
+
+    def dispatch():
+        attempting_dispatch.set()
+        manager._dispatch()
+
+    with manager.staging():
+        run = store.create_run("being staged", {})
+        thread = threading.Thread(target=dispatch)
+        thread.start()
+        assert attempting_dispatch.wait(timeout=2)
+        time.sleep(0.05)
+        assert launched == []
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert launched == [run["id"]]
 
 
 class App:

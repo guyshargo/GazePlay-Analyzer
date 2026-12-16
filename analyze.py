@@ -80,10 +80,9 @@ def run_one(ego, room, gaze, out, settings, backend=None, room2=None):
     res = run_analysis(ego, room, gaze, out, settings, progress_cb=console_progress(), backend=backend,
                        room2_video=room2)
     m = res["metrics"]
-    print(f"\n  Done in {(time.time() - t) / 60:.1f} min.  Sync offset {res['sync']['offset_s']:+.2f} s "
-          f"({res['sync']['confidence']}).")
+    print(f"\n  Done in {(time.time() - t) / 60:.1f} min.  Sync offset {res['sync']['offset_s']:+.2f} s.")
     for v in (res.get("views") or [])[1:]:
-        print(f"  {v['name']}: offset {v['offset_s']:+.2f} s ({(v.get('sync') or {}).get('confidence', 'n/a')}).")
+        print(f"  {v['name']}: offset {v['offset_s']:+.2f} s.")
     print(f"  Playing with objects: {m['playing_time_s']:.1f} s | looking at the played object: "
           f"{m['looking_at_played_pct'] if m['looking_at_played_pct'] is not None else '-'}%")
     d = res.get("detection") or {}

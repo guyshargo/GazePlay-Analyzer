@@ -87,7 +87,7 @@ def config():
     return jsonify({
         "app": APP_NAME, "version": APP_VERSION,
         "defaults": Settings().to_dict(),
-        "stages": [{"id": k, "label": label} for k, label, _ in STAGES],
+        "stages": [{"id": k, "label": label} for k, label in STAGES],
         "detector_ready": has_ultra or os.environ.get("GAZEPLAY_BACKEND") == "mock",
         "data_dir": str(DATA_DIR),
         "max_concurrent_runs": runs()[1].max_concurrent,
@@ -258,15 +258,14 @@ def _run_sync_job(key: str, ego_id: str, room_id: str):
         if not a or not b or a["env"] is None or b["env"] is None:
             room_name = "room video 2" if UPLOADS.get(room_id, {}).get("kind") == "room2" else "room video"
             which = "eye-tracking video" if (not a or a["env"] is None) else room_name
-            job.update(state="done", progress=1.0, available=False, offset_s=0.0, confidence="none",
+            job.update(state="done", progress=1.0, available=False, offset_s=0.0,
                        message=f"The {which} has no usable sound track, so the videos could not be synchronised "
                                f"automatically. The offset starts at 0 s - align the videos by eye.")
             return
-        offset, conf, z = offset_from_envelopes(a["env"], b["env"])
-        job.update(state="done", progress=1.0, available=True, offset_s=round(float(offset), 3),
-                   confidence=conf, score=round(float(z), 1), message="")
+        offset = offset_from_envelopes(a["env"], b["env"])
+        job.update(state="done", progress=1.0, available=True, offset_s=round(float(offset), 3), message="")
     except Exception as exc:  # report, never crash the server
-        job.update(state="done", progress=1.0, available=False, offset_s=0.0, confidence="none",
+        job.update(state="done", progress=1.0, available=False, offset_s=0.0,
                    message=f"Automatic synchronisation failed ({exc}). The offset starts at 0 s - align the videos by eye.")
 
 
@@ -407,16 +406,14 @@ def apply_confirmed_sync(s: Settings, sync: dict | None, ego_info: dict, room_in
     s.room_start_s, s.room_end_s = e0 + off, e1 + off
     if sync.get("audio_offset") is not None:
         s.audio_offset_s = float(sync["audio_offset"])
-        s.audio_confidence = str(sync.get("audio_confidence") or "n/a")
     if off2 is not None:
         s.room2_offset_s = off2
         s.room2_start_s, s.room2_end_s = e0 + off2, e1 + off2
         if r2.get("audio_offset") is not None:
             s.room2_audio_offset_s = float(r2["audio_offset"])
-            s.room2_audio_confidence = str(r2.get("audio_confidence") or "n/a")
 
 
-ROOM_SYNC_KEYS = ("offset", "room_start", "room_end", "audio_offset", "audio_confidence")
+ROOM_SYNC_KEYS = ("offset", "room_start", "room_end", "audio_offset")
 
 
 def promote_room2_sync(sync):
@@ -553,23 +550,24 @@ def run():
         sync_used["room2"] = {"offset": settings.room2_offset_s, "room_start": settings.room2_start_s,
                               "room_end": settings.room2_end_s}
     params = {"settings": settings.to_dict(), "objects": settings.objects, "sync_used": sync_used}
-    record = store.create_run(name, params)
-    run_id = record["id"]
-    try:
-        for kind, item in items.items():
-            # one subfolder per input keeps the original file names (outputs are named after them)
-            dest = store.run_dir(run_id) / "input" / INPUT_FOLDERS[kind] / _safe_name(item["name"])
-            _place(Path(item["path"]), dest)
-            store.add_file(run_id, "input", INPUT_SLOTS[kind], item["name"], dest)
-            proxy = _PROXY.get(item["id"], {})
-            if kind in VIDEO_KINDS and proxy.get("state") == "done" and Path(proxy["path"]).exists():
-                prev = store.run_dir(run_id) / "preview" / f"{INPUT_FOLDERS[kind]}_preview.mp4"
-                _place(Path(proxy["path"]), prev)
-                store.add_file(run_id, "preview", f"{INPUT_FOLDERS[kind]}_preview",
-                               f"{Path(item['name']).stem}_preview.mp4", prev)
-    except OSError as exc:
-        store.set_status(run_id, "failed", f"Could not store the input files: {exc}")
-        return jsonify(error=f"Could not store the input files: {exc}"), 500
+    with manager.staging():
+        record = store.create_run(name, params)
+        run_id = record["id"]
+        try:
+            for kind, item in items.items():
+                # one subfolder per input keeps the original file names (outputs are named after them)
+                dest = store.run_dir(run_id) / "input" / INPUT_FOLDERS[kind] / _safe_name(item["name"])
+                _place(Path(item["path"]), dest)
+                store.add_file(run_id, "input", INPUT_SLOTS[kind], item["name"], dest)
+                proxy = _PROXY.get(item["id"], {})
+                if kind in VIDEO_KINDS and proxy.get("state") == "done" and Path(proxy["path"]).exists():
+                    prev = store.run_dir(run_id) / "preview" / f"{INPUT_FOLDERS[kind]}_preview.mp4"
+                    _place(Path(proxy["path"]), prev)
+                    store.add_file(run_id, "preview", f"{INPUT_FOLDERS[kind]}_preview",
+                                   f"{Path(item['name']).stem}_preview.mp4", prev)
+        except OSError as exc:
+            store.set_status(run_id, "failed", f"Could not store the input files: {exc}")
+            return jsonify(error=f"Could not store the input files: {exc}"), 500
     # wait (briefly) for the scheduler, so the answer says whether the analysis started or is queued
     manager.submit(run_id, wait_s=3.0)
     return jsonify(run_id=run_id, run=_run_payload(store.get_run(run_id)))

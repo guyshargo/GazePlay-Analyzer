@@ -82,8 +82,6 @@ def build_timeline(times, room_samples, gaze_samples, offset_s: float, settings)
             "Gaze X (px)": None if gs.gaze is None else round(gs.gaze[0], 1),
             "Gaze Y (px)": None if gs.gaze is None else round(gs.gaze[1], 1),
             "Eye Movement": gs.movement or "",
-            "Interaction Confidence": round(rs.confidence, 2),
-            "Gaze Confidence": round(gs.confidence, 2),
             "Interacted (unsmoothed)": raw_inter[i],
             "Gazed-at (unsmoothed)": raw_gaze[i],
         })

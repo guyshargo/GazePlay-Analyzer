@@ -26,13 +26,10 @@ ENV_HOP_S = 0.005  # 200 envelope samples per second
 class SyncResult:
     offset_s: float
     method: str          # "audio" | "manual" | "none"
-    confidence: str      # "high" | "medium" | "low" | "n/a"
-    score: float = 0.0   # peak z-score
     message: str = ""
 
     def to_dict(self):
         return {"offset_s": round(self.offset_s, 3), "method": self.method,
-                "confidence": self.confidence, "score": round(self.score, 1),
                 "message": self.message}
 
 
@@ -100,20 +97,10 @@ def cross_correlate_offset(env_ego: np.ndarray, env_room: np.ndarray, rate: floa
     if max_lag_s is not None:
         ok &= np.abs(lags) <= max_lag_s * rate
     if not ok.any():
-        return 0.0, 0.0, 1.0
+        return 0.0
     score = np.full(len(lags), -np.inf)
     score[ok] = vals[ok] / np.sqrt(overlap[ok])
     best = int(np.argmax(score))
-    valid_scores = score[ok]
-    med = float(np.median(valid_scores))
-    mad = float(np.median(np.abs(valid_scores - med))) * 1.4826 + 1e-9
-    z = (score[best] - med) / mad
-    # second-best peak at least 0.5 s away
-    guard = int(0.5 * rate)
-    masked = score.copy()
-    masked[max(0, best - guard): best + guard + 1] = -np.inf
-    second = float(np.max(masked)) if np.isfinite(masked).any() else med
-    ratio = float((score[best] - med) / max(second - med, 1e-9))
     # parabolic interpolation for sub-frame precision
     lag = float(lags[best])
     if 0 < best < len(score) - 1 and np.isfinite(score[best - 1]) and np.isfinite(score[best + 1]):
@@ -121,7 +108,7 @@ def cross_correlate_offset(env_ego: np.ndarray, env_room: np.ndarray, rate: floa
         denom = y0 - 2 * y1 + y2
         if abs(denom) > 1e-12:
             lag += 0.5 * (y0 - y2) / denom
-    return lag / rate, float(z), ratio
+    return lag / rate
 
 
 def fmt_clock(t: float) -> str:
@@ -132,15 +119,8 @@ def fmt_clock(t: float) -> str:
 
 
 def offset_from_envelopes(e1: np.ndarray, e2: np.ndarray):
-    """(offset_s, confidence, z) for room = ego + offset."""
-    offset, z, ratio = cross_correlate_offset(e1, e2, 1.0 / ENV_HOP_S)
-    if z >= 12 and ratio >= 1.25:
-        conf = "high"
-    elif z >= 7 and ratio >= 1.1:
-        conf = "medium"
-    else:
-        conf = "low"
-    return offset, conf, z
+    """Return the time offset for room = ego + offset."""
+    return cross_correlate_offset(e1, e2, 1.0 / ENV_HOP_S)
 
 
 def estimate_offset_from_audio(ego_video: str, room_video: str, log=lambda m: None,
@@ -149,18 +129,15 @@ def estimate_offset_from_audio(ego_video: str, room_video: str, log=lambda m: No
     room = extract_audio(room_video)
     if ego is None or room is None:
         which = "eye-tracking video" if ego is None else room_name
-        return SyncResult(0.0, "none", "n/a", 0.0,
+        return SyncResult(0.0, "none",
                           f"No usable audio track in the {which}; assumed both videos start together "
                           f"(offset 0 s). Enter the offset manually under Advanced settings if needed.")
-    offset, conf, z = offset_from_envelopes(onset_envelope(ego), onset_envelope(room))
+    offset = offset_from_envelopes(onset_envelope(ego), onset_envelope(room))
     camera = room_name.replace("video", "camera")
     who = f"{camera} started" if offset >= 0 else "eye-tracking glasses started"
-    msg = f"Audio sync: {who} {abs(offset):.2f} s earlier (confidence: {conf})."
-    if conf == "low":
-        msg += (" The sound tracks did not match clearly - please check the review video and, if "
-                "needed, enter the offset manually under Advanced settings.")
+    msg = f"Audio sync: {who} {abs(offset):.2f} s earlier."
     log(msg)
-    return SyncResult(float(offset), "audio", conf, z, msg)
+    return SyncResult(float(offset), "audio", msg)
 
 
 def resolve_sync(settings, ego_video: str, room_video: str, log=lambda m: None) -> SyncResult:
@@ -172,15 +149,12 @@ def resolve_sync(settings, ego_video: str, room_video: str, log=lambda m: None) 
         if settings.audio_offset_s is not None:
             adj = off - float(settings.audio_offset_s)
             msg += (f" Automatic audio sync found {float(settings.audio_offset_s):+.3f} s"
-                    f" ({settings.audio_confidence or 'n/a'} confidence)"
                     + (f"; adjusted by hand by {adj:+.3f} s." if abs(adj) >= 0.0005 else "; used unchanged."))
-        conf = settings.audio_confidence if settings.audio_offset_s is not None else "n/a"
-        return SyncResult(off, "segments", conf or "n/a", 0.0, msg)
+        return SyncResult(off, "segments", msg)
     if mode == "manual":
-        return SyncResult(float(settings.manual_offset_s), "manual", "n/a", 0.0,
-                          f"Manual offset: {settings.manual_offset_s:+.2f} s.")
+        return SyncResult(float(settings.manual_offset_s), "manual", f"Manual offset: {settings.manual_offset_s:+.2f} s.")
     if mode == "none":
-        return SyncResult(0.0, "none", "n/a", 0.0, "Videos treated as already synchronised (offset 0 s).")
+        return SyncResult(0.0, "none", "Videos treated as already synchronised (offset 0 s).")
     return estimate_offset_from_audio(ego_video, room_video, log)
 
 
@@ -194,14 +168,12 @@ def resolve_room2_sync(settings, ego_video: str, room2_video: str, log=lambda m:
         off = float(settings.room2_offset_s)
         if mode == "segments":
             msg = f"Confirmed by the user: offset {off:+.3f} s."
-            conf = "n/a"
             if settings.room2_audio_offset_s is not None:
                 adj = off - float(settings.room2_audio_offset_s)
-                conf = settings.room2_audio_confidence or "n/a"
-                msg += (f" Automatic audio sync found {float(settings.room2_audio_offset_s):+.3f} s ({conf} confidence)"
+                msg += (f" Automatic audio sync found {float(settings.room2_audio_offset_s):+.3f} s"
                         + (f"; adjusted by hand by {adj:+.3f} s." if abs(adj) >= 0.0005 else "; used unchanged."))
-            return SyncResult(off, "segments", conf, 0.0, msg)
-        return SyncResult(off, "manual", "n/a", 0.0, f"Manual offset: {off:+.2f} s.")
+            return SyncResult(off, "segments", msg)
+        return SyncResult(off, "manual", f"Manual offset: {off:+.2f} s.")
     if mode == "none":
-        return SyncResult(0.0, "none", "n/a", 0.0, "Treated as already synchronised (offset 0 s).")
+        return SyncResult(0.0, "none", "Treated as already synchronised (offset 0 s).")
     return estimate_offset_from_audio(ego_video, room2_video, log, room_name="room video 2")

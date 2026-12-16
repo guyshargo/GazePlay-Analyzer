@@ -122,9 +122,9 @@ with sync_playwright() as p:
         pg.wait_for_selector("#resultsBlock:not([hidden])", timeout=20000)
         n_videos = pg.evaluate("state.run.data.files.filter(f => ['pov_video', 'room_video', 'room2_video'].includes(f.kind)).length")
         check(pg.locator("#origVideos video").count() == n_videos >= 2,
-              f"detail view: every original video ({n_videos}: POV, room video and room video 2 if given)")
+              f"detail view: every selected video segment ({n_videos}: POV, room video and room video 2 if given)")
         pg.wait_for_function("[...document.querySelectorAll('#origVideos video')].every(v => v.readyState >= 1)", timeout=20000)
-        check(True, "original videos load in the browser")
+        check(True, "selected video segments load in the browser")
         kinds = pg.evaluate("state.run.data.files.map(f => f.kind)")
         check({"pov_video", "room_video", "gaze_data", "excel", "review_video"} <= set(kinds), f"files offered: {kinds}")
         check(pg.locator("#runFiles a[download]").count() == len(kinds), "every file has a download link")

@@ -18,7 +18,7 @@ EGO, ROOM = {"duration_s": 70.0}, {"duration_s": 80.0}
 
 def confirmed(**kw):
     d = {"confirmed": True, "offset": 7.31, "ego_start": 16.68, "ego_end": 48.661,
-         "audio_offset": 7.299, "audio_confidence": "high"}
+         "audio_offset": 7.299}
     d.update(kw)
     return d
 

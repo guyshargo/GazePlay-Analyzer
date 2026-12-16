@@ -143,31 +143,23 @@ with sync_playwright() as p:
           and pg.locator("#syncBar >> text=Synchronisation offset").count() == 0, "the Synchronisation offset section is gone")
     check(pg.locator("#syncBar .sb-grid > .sb-cell").count() == 2, "two parts left: Check the alignment, Synchronisation settings")
 
-    print("\n5. Align by eye (videos moved separately)")
+    print("\n5. Move the video segments separately")
     pg.check("#separateChk")
-    s0 = S()
-    tr = pg.locator(".tl[data-v=room] .tl-track").bounding_box()
-    pg.mouse.click(tr["x"] + tr["width"] * 0.5, tr["y"] + 15); pg.wait_for_timeout(300)
-    s1 = S()
-    check(abs(s1["egoT"] - s0["egoT"]) < 0.01 and abs(s1["roomT"] - s0["roomT"]) > 1, "only the room video moved")
-    pg.click("#matchBtn"); pg.wait_for_timeout(300)
-    s2 = invariant("use current frames as the same moment")
-    check(abs(s2["offset"] - round(s1["roomT"] - s1["egoT"], 3)) < 0.0015 and not s2["separate"], "offset = room frame - POV frame; linking restored")
-    check(len(sync_starts) == 1, "manual change did not restart the audio sync")
-    pg.check("#separateChk")                                   # frames that leave < 1 s of overlap
-    pg.evaluate("(() => { const s = VideoSync._state; s.vids.ego.currentTime = 69.5; s.vids.room.currentTime = 0; })()")
-    pg.wait_for_timeout(300)
-    off_before = S()["offset"]
-    pg.click("#matchBtn"); pg.wait_for_timeout(300)
-    check(abs(S()["offset"] - off_before) < 1e-9 and pg.locator("#alignHelp .err-inline").is_visible(),
-          f"an impossible alignment is refused with a message ('{pg.inner_text('#alignHelp')}')")
-    # back to the audio result, by eye: show that moment in the room video, then match
-    pg.evaluate("(() => { const s = VideoSync._state; s.vids.room.currentTime = s.vids.ego.currentTime + s.rooms.room.audio.offset; })()")
-    pg.wait_for_timeout(300)
-    pg.click("#matchBtn"); pg.wait_for_timeout(300)
-    s = invariant("aligned by eye on the audio result")
-    check(abs(s["offset"] - s["audio"]["offset"]) < 0.0015 and pg.locator("#alignHelp .err-inline").count() == 0,
-          "offset back at the audio result; message gone")
+    ego_before = (shown("ego", "start"), shown("ego", "end"))
+    room_before = (shown("room", "start"), shown("room", "end"))
+    duration = pg.evaluate("VideoSync._state.dur.room")
+    drag("room", "s", min(0.85, (room_before[0] + 2.0) / duration))
+    ego_after = (shown("ego", "start"), shown("ego", "end"))
+    room_after = (shown("room", "start"), shown("room", "end"))
+    shift_start = room_after[0] - room_before[0]
+    shift_end = room_after[1] - room_before[1]
+    check(max(abs(a - b) for a, b in zip(ego_after, ego_before)) < 0.01
+          and shift_start > 1.0 and abs(shift_start - shift_end) < 0.02,
+          "dragging a room marker shifts only that video segment; the POV markers stay put")
+    check(pg.locator("#matchBtn, #matchBtn2, #alignHelp").count() == 0,
+          "no extra frame-matching buttons or help boxes appear")
+    pg.uncheck("#separateChk")
+    check(len(sync_starts) == 1, "manual marker movement did not restart the audio sync")
 
     print("\n6. Confirm / Edit")
     expect = S()

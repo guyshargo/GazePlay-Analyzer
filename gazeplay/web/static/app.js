@@ -9,7 +9,7 @@ const GAZE_RE = /\.(gz|json|jsonl|ndjson|tsv|csv|txt|xlsx|xls|xlsm)$/i;
 const EGO_HINT = /(tobii|scene|ego|glass|eye|first|fpv|pov|gaze|child)/i;
 const ROOM_HINT = /(room|ext|camera|cam\b|side|wall|overview|external|lab)/i;
 
-const NEUTRAL = "#e6e4de";
+const NEUTRAL = "#e3eaf3";
 const NON_OBJECT_FILL = {
   "No object in hand": NEUTRAL,
   "No object": NEUTRAL,
@@ -131,12 +131,6 @@ async function init() {
     state.config = await (await fetch("/api/config")).json();
   } catch (e) {
     state.config = { stages: [] };
-  }
-  if (state.config.detector_ready === false) {
-    const b = $("#engineBadge");
-    b.hidden = false;
-    b.className = "badge badge-warn";
-    b.textContent = "Detector not installed - run the setup script";
   }
   initObjects();
   initAdvanced();
@@ -1021,8 +1015,8 @@ function colorFor(label) {
   const r = state.result;
   if (r.colors[label]) return r.colors[label];
   if (NON_OBJECT_FILL[label]) return NON_OBJECT_FILL[label];
-  if (label && label.includes(" + ")) return r.colors[label.split(" + ")[0]] || "#8a8984";
-  return "#8a8984";
+  if (label && label.includes(" + ")) return r.colors[label.split(" + ")[0]] || "#8a97ab";
+  return "#8a97ab";
 }
 
 function findSeg(segs, t) {
@@ -1055,7 +1049,7 @@ function renderTimeline() {
 
   const defs = svgEl("defs");
   const pat = svgEl("pattern", { id: "hatch", width: 5, height: 5, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
-  pat.append(svgEl("rect", { width: 5, height: 5, fill: "#f1f0ec" }), svgEl("rect", { width: 2, height: 5, fill: "#cfccc4" }));
+  pat.append(svgEl("rect", { width: 5, height: 5, fill: "#eef3f9" }), svgEl("rect", { width: 2, height: 5, fill: "#c3d1e3" }));
   defs.append(pat);
   svg.append(defs);
 
@@ -1066,7 +1060,7 @@ function renderTimeline() {
   ];
   lanes.forEach((lane, i) => {
     const y = TL.top + i * (TL.laneH + TL.gap);
-    svg.append(svgEl("rect", { x: 0, y, width: W, height: TL.laneH, rx: 6, fill: "#f6f5f2" }));
+    svg.append(svgEl("rect", { x: 0, y, width: W, height: TL.laneH, rx: 6, fill: "#f4f7fb" }));
     const g = svgEl("g");
     for (const s of lane.segs) {
       const f = lane.fill(s);
@@ -1085,10 +1079,10 @@ function renderTimeline() {
   const steps = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800];
   const step = steps.find(s => (s / span) * W >= 80) || 1800;
   const first = Math.ceil(t0 / step) * step;
-  const axis = svgEl("g", { "font-size": 11, fill: "#85837d", "font-family": "inherit" });
+  const axis = svgEl("g", { "font-size": 11, fill: "#6f7f98", "font-family": "inherit" });
   for (let t = first; t <= t1 + 1e-6; t += step) {
     const xx = x(t);
-    axis.append(svgEl("line", { x1: xx, x2: xx, y1: axisY, y2: axisY + 5, stroke: "#cfccc4" }));
+    axis.append(svgEl("line", { x1: xx, x2: xx, y1: axisY, y2: axisY + 5, stroke: "#c3d1e3" }));
     const label = svgEl("text", { x: xx, y: axisY + 17, "text-anchor": xx < 20 ? "start" : xx > W - 20 ? "end" : "middle" });
     label.textContent = fmtClock(t, 0);
     axis.append(label);
@@ -1096,8 +1090,8 @@ function renderTimeline() {
   svg.append(axis);
 
   // crosshair + playhead
-  const ch = svgEl("line", { id: "crosshair", y1: 0, y2: axisY, stroke: "#17181a", "stroke-width": 1, opacity: 0 });
-  const ph = svgEl("line", { id: "playhead", y1: 0, y2: axisY, stroke: "#1d4f91", "stroke-width": 2, opacity: 0 });
+  const ch = svgEl("line", { id: "crosshair", y1: 0, y2: axisY, stroke: "#0b1b33", "stroke-width": 1, opacity: 0 });
+  const ph = svgEl("line", { id: "playhead", y1: 0, y2: axisY, stroke: "#17181a", "stroke-width": 2, opacity: 0 });
   svg.append(ph, ch);
 
   svg.onpointermove = e => hoverTimeline(e);
@@ -1130,7 +1124,7 @@ function hoverTimeline(e) {
   const row = (name, seg) => {
     const col = seg ? colorFor(seg.label) : "#ccc";
     return el("div", { class: "row" },
-      el("span", { class: "key", style: `background:${col.startsWith("url") ? "#cfccc4" : col}` }),
+      el("span", { class: "key", style: `background:${col.startsWith("url") ? "#c3d1e3" : col}` }),
       el("span", { class: "v", text: seg ? seg.label : "-" }),
       el("span", { class: "n", text: name }));
   };
@@ -1195,7 +1189,7 @@ function renderObjectTable() {
     const lookPct = o["% of Play Time Looking at It"];
     tbody.append(el("tr", {},
       el("td", {}, el("span", { class: "objname" },
-        el("span", { class: "sw", style: `background:${r.colors[o.Object] || "#8a8984"}` }), el("span", { text: o.Object }))),
+        el("span", { class: "sw", style: `background:${r.colors[o.Object] || "#8a97ab"}` }), el("span", { text: o.Object }))),
       el("td", {}, el("div", { class: "minibar", title: `${play.toFixed(1)} s played, ${look.toFixed(1)} s of it looking` },
         el("div", { class: "play", style: `width:${100 * play / max}%` }),
         el("div", { class: "look", style: `width:${100 * look / max}%` }))),
@@ -1206,7 +1200,7 @@ function renderObjectTable() {
   if (!rows.length) tbody.append(el("tr", {}, el("td", { colspan: 5, text: "No objects were played with or looked at." })));
   $("#objTable").replaceChildren(thead, tbody);
   const key = (label, color) => el("span", { class: "item" }, el("span", { class: "sw", style: `background:${color}` }), el("span", { text: label }));
-  $("#objLegend").replaceChildren(key("Play time", "#b7d3f6"), key("Looking at it while playing", "#1c5cab"));
+  $("#objLegend").replaceChildren(key("Play time", "#a5d8fb"), key("Looking at it while playing", "#0b57c9"));
 }
 
 function renderBouts() {

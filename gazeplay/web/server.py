@@ -17,8 +17,7 @@ import cv2
 import numpy as np
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
-from ..config import (APP_NAME, APP_VERSION, DATA_DIR, WORKSPACE_DIR, Settings,
-                      parse_object_list)
+from ..config import (APP_NAME, DATA_DIR, WORKSPACE_DIR, Settings, parse_object_list)
 from ..gaze_data import summarize_gaze_file
 from ..pipeline import STAGES
 from ..run_manager import RunManager
@@ -77,7 +76,7 @@ def _fmt_dur(sec: float) -> str:
 # ---------------------------------------------------------------------------
 @app.get("/")
 def index():
-    return render_template("index.html", app_name=APP_NAME, version=APP_VERSION)
+    return render_template("index.html", app_name=APP_NAME)
 
 
 @app.get("/api/config")
@@ -85,10 +84,9 @@ def config():
     import importlib.util
     has_ultra = importlib.util.find_spec("ultralytics") is not None
     return jsonify({
-        "app": APP_NAME, "version": APP_VERSION,
+        "app": APP_NAME,
         "defaults": Settings().to_dict(),
         "stages": [{"id": k, "label": label} for k, label in STAGES],
-        "detector_ready": has_ultra or os.environ.get("GAZEPLAY_BACKEND") == "mock",
         "data_dir": str(DATA_DIR),
         "max_concurrent_runs": runs()[1].max_concurrent,
     })

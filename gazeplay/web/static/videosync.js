@@ -23,7 +23,7 @@
   const ROOMS = ["room", "room2"];
   const NAMES = { ego: "eye-tracking video", room: "room video", room2: "room video 2" };
   const TAGS = { ego: "POV", room: "ROOM", room2: "ROOM 2" };
-  const COLORS = { ego: "#2a78d6", room: "#1baf7a", room2: "#6250d6" };
+  const COLORS = { ego: "#0b57c9", room: "#c95400", room2: "#0a7fb8" };
   const MIN_LEN = 1.0;     // shortest analysable part (s)
   const N_THUMBS = 14;
 
@@ -381,7 +381,7 @@
         wc.fillRect(x, mid - h, 1, 2 * h);
       }
     } else if (w) {
-      wc.fillStyle = "#85837d";
+      wc.fillStyle = "#6f7f98";
       wc.font = `${11 * dpr}px system-ui, sans-serif`;
       wc.fillText("no sound track", 8 * dpr, wave.height / 2 + 4 * dpr);
     }

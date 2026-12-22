@@ -304,7 +304,7 @@ def summary_metrics(df: pd.DataFrame, bouts: pd.DataFrame, dt: float) -> dict:
 
 # Validated categorical palette (colour-blind safe in this fixed order). Objects beyond the
 # eighth share a neutral "other" colour rather than receiving generated hues.
-CATEGORICAL = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+CATEGORICAL = ["#0b6fe0", "#fc7610", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 OTHER_COLOR = "#8a8984"
 
 

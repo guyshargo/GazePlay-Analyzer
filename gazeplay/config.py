@@ -6,7 +6,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_NAME = "GazePlay Analyzer"
-APP_VERSION = "1.1.0"
 APP_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = APP_DIR / "models"
 WORKSPACE_DIR = APP_DIR / "workspace"

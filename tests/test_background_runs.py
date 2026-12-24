@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from io import BytesIO
@@ -19,15 +20,41 @@ import pandas as pd
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from gazeplay.run_manager import RunManager  # noqa: E402
+from gazeplay.runs import RunStore  # noqa: E402
 DATA = ROOT / "tests" / "synthetic"
-SYNC = {"confirmed": True, "offset": 7.3, "ego_start": 5.0, "ego_end": 30.0, "audio_offset": 7.3,
-        "audio_confidence": "high"}
+SYNC = {"confirmed": True, "offset": 7.3, "ego_start": 5.0, "ego_end": 30.0, "audio_offset": 7.3}
 
 
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def test_dispatcher_waits_for_input_staging(tmp_path):
+    """A queued run must not be visible to the dispatcher until its files are recorded."""
+    store = RunStore(tmp_path)
+    manager = RunManager(store, max_concurrent=1)
+    launched = []
+    manager._launch = lambda run_id: launched.append(run_id)
+    attempting_dispatch = threading.Event()
+
+    def dispatch():
+        attempting_dispatch.set()
+        manager._dispatch()
+
+    with manager.staging():
+        run = store.create_run("being staged", {})
+        thread = threading.Thread(target=dispatch)
+        thread.start()
+        assert attempting_dispatch.wait(timeout=2)
+        time.sleep(0.05)
+        assert launched == []
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert launched == [run["id"]]
 
 
 class App:
@@ -132,9 +159,10 @@ def test_concurrent_queued_isolated_and_persistent(tmp_path, bad_gaze):
             kinds = {f["kind"]: f for f in r["files"]}
             assert {"pov_video", "room_video", "gaze_data", "excel", "review_video", "summary_json"} <= set(kinds)
             assert kinds["gaze_data"]["name"] == gaze_name
-            xl = app.get(kinds["excel"]["url"], raw=True)
-            summary = " ".join(str(v) for v in pd.read_excel(BytesIO(xl), sheet_name="Summary", header=None).values.ravel())
-            assert gaze_name in summary and objs in summary
+            xl = pd.ExcelFile(BytesIO(app.get(kinds["excel"]["url"], raw=True)))
+            assert xl.sheet_names == ["Play Bouts", "Per Object"]          # no Summary / Timeline sheets
+            details = " ".join(f"{k} {v}" for rows in r["result"]["details"].values() for k, v in rows)
+            assert gaze_name in details and objs in details
         before = {r["id"]: (r["status"], r["finished_at"]) for r in app.get("/api/runs")["runs"]}
 
         # restart: history, original videos and outputs are still there, nothing is re-analysed
@@ -182,5 +210,78 @@ def test_second_copy_of_the_app_does_not_take_over(tmp_path):
         out = subprocess.run([sys.executable, str(ROOT / "app.py"), "--no-browser", "--port", str(free_port())],
                              env=env, capture_output=True, text=True, timeout=60)
         assert "already running" in out.stdout and app.base in out.stdout
+    finally:
+        app.kill()
+
+
+def post_error(app, path, payload):
+    """(status, error message) of a request that the app refuses."""
+    import urllib.error
+    try:
+        app.post(path, payload)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())["error"]
+    raise AssertionError("request was accepted")
+
+
+def test_second_room_video_and_start_status(tmp_path):
+    """The optional second room video through the app: required inputs, storage, analysis of both
+    cameras, a lone second room video, and the started / queued answer shown in the popup."""
+    if not (DATA / "room_camera_2.mp4").exists():
+        sys.path.insert(0, str(ROOT / "tests"))
+        from make_synthetic import make_multicam
+        make_multicam(DATA)
+    app = App(tmp_path / "data", max_runs=1).start()
+    try:
+        ego, gaze = app.upload("ego", DATA / "tobii_scene.mp4"), app.upload("gaze", DATA / "gaze_export.tsv")
+        room = app.upload("room", DATA / "room_occluded.mp4")
+        room2 = app.upload("room2", DATA / "room_camera_2.mp4")
+        sync2 = {**SYNC, "room2": {"offset": 4.1, "audio_offset": 4.1, "audio_confidence": "high"}}
+        base = {"objects": "ball, block, toy car", "name": "", "advanced": {"child_selection": "smallest"}}
+
+        # at least one room video, the POV video and the gaze data are required
+        assert post_error(app, "/api/run", {**base, "ego": ego, "gaze": gaze, "sync": SYNC}) == \
+            (400, "Please add at least one room video first.")
+        assert post_error(app, "/api/run", {**base, "room": room, "gaze": gaze, "sync": SYNC})[1] == \
+            "Please add the eye-tracking video first."
+        assert post_error(app, "/api/run", {**base, "ego": ego, "room": room, "sync": SYNC})[1] == \
+            "Please add the gaze data file first."
+        for objects in ("", " , ;"):                             # the object list is required (no default list)
+            assert post_error(app, "/api/run", {**base, "objects": objects, "ego": ego, "room": room, "gaze": gaze,
+                                                "sync": SYNC}) == (400, "Please type the objects (toys) used in the session first.")
+        assert "room video 2" in post_error(app, "/api/run", {**base, "ego": ego, "room": room, "room2": room2,
+                                                              "gaze": gaze, "sync": SYNC})[1]
+        bad = {**sync2, "room2": {"offset": 60.0}}                # selected part outside room video 2
+        assert "outside room video 2" in post_error(app, "/api/run", {**base, "ego": ego, "room": room,
+                                                                      "room2": room2, "gaze": gaze, "sync": bad})[1]
+        assert "same upload" in post_error(app, "/api/run", {**base, "ego": ego, "room": room, "room2": room,
+                                                             "gaze": gaze, "sync": {**sync2, "room2": SYNC}})[1]
+        assert app.get("/api/runs")["total"] == 0                 # nothing was created by refused requests
+
+        first = app.post("/api/run", {**base, "ego": ego, "room": room, "room2": room2, "gaze": gaze,
+                                      "sync": sync2, "name": "Two cameras"})
+        assert first["run"]["status"] == "running"                # a slot was free: started at once
+        only2 = app.post("/api/run", {**base, "ego": ego, "room2": room2, "gaze": gaze, "name": "Room 2 only",
+                                      "sync": {k: v for k, v in sync2.items() if k not in ("offset", "audio_offset")}
+                                      | {"room2": {"offset": 4.1}}})
+        assert only2["run"]["status"] == "queued" and only2["run"]["progress"]["queue_position"] == 1
+        final = app.wait([first["run_id"], only2["run_id"]], timeout=400)
+        assert final[first["run_id"]]["status"] == final[only2["run_id"]]["status"] == "completed"
+
+        r = app.run(first["run_id"])
+        kinds = {f["kind"]: f for f in r["files"]}
+        assert kinds["room2_video"]["name"] == "room_camera_2.mp4" and kinds["room2_video"]["label"] == "Room video 2"
+        assert (Path(r["folder"]) / "input" / "room2" / "room_camera_2.mp4").exists()
+        assert r["sync_used"]["room2"]["offset"] == 4.1
+        assert [v["key"] for v in r["result"]["views"]] == ["room", "room2"]
+        xl = pd.ExcelFile(BytesIO(app.get(kinds["excel"]["url"], raw=True)))
+        assert "Room Detections" in xl.sheet_names
+        lib = {x["id"]: x for x in app.get("/api/runs")["runs"]}
+        assert lib[first["run_id"]]["inputs"]["room2_video"] == "room_camera_2.mp4"
+
+        r2 = app.run(only2["run_id"])                             # a lone second room video is the room video
+        kinds2 = {f["kind"]: f for f in r2["files"]}
+        assert kinds2["room_video"]["name"] == "room_camera_2.mp4" and "room2_video" not in kinds2
+        assert r2["sync_used"]["offset"] == 4.1 and "views" not in r2["result"]
     finally:
         app.kill()

@@ -22,14 +22,17 @@ class RoomSample:
     t_room: float
     label: str
     objects_in_hand: tuple = ()
-    confidence: float = 0.0
     child: Person | None = None
     hands: list = field(default_factory=list)
     scale: float = 0.0
     objects: list = field(default_factory=list)
     crop: tuple | None = None
-    contacts: list = field(default_factory=list)   # (label, normalised distance, score)
+    contacts: list = field(default_factory=list)   # (label, normalised distance)
     detected: bool = True                          # False: result carried over from the last keyframe
+    # Provenance (used when several room cameras are combined, see multiview.py)
+    has_frame: bool = True                         # False: this video has no frame at this moment
+    t_frame: float | None = None                   # timestamp of the frame looked at (its own clock)
+    t_detected: float | None = None                # timestamp of the frame the detector ran on
 
 
 def body_scale(p: Person) -> float:
@@ -177,21 +180,17 @@ class RoomAnalyzer:
         sample = RoomSample(t_room, NO_INTERACTION, child=child, hands=hands, scale=scale,
                             objects=objects, crop=crop)
 
-        best: dict[str, tuple[float, float]] = {}
+        best: dict[str, float] = {}
         for det in objects:
             d = min(distance_to_detection(hp, det) for hp in hands) / scale
             if d <= self.s.contact_distance:
-                score = det.conf * (1.0 - 0.5 * d / self.s.contact_distance)
-                if det.label not in best or d < best[det.label][0]:
-                    best[det.label] = (d, score)
+                if det.label not in best or d < best[det.label]:
+                    best[det.label] = d
         if best:
-            ranked = sorted(best.items(), key=lambda kv: (kv[1][0], -kv[1][1]))[:2]
-            sample.contacts = [(lab, dist, sc) for lab, (dist, sc) in ranked]
+            ranked = sorted(best.items(), key=lambda kv: kv[1])[:2]
+            sample.contacts = [(lab, dist) for lab, dist in ranked]
             sample.objects_in_hand = tuple(sorted(lab for lab, _ in ranked))
             sample.label = MULTI_SEP.join(sample.objects_in_hand)
-            sample.confidence = float(max(sc for _, (_, sc) in ranked))
-        else:
-            sample.confidence = float(min(1.0, child.conf))
         return sample
 
 

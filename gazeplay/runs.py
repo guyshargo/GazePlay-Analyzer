@@ -10,15 +10,24 @@ can be moved or mounted elsewhere (e.g. as a Docker volume) without breaking the
 
 The database is created automatically; nothing needs to be installed or configured. Every write
 is a short transaction of its own; no transaction is ever held open while a video is processed.
+
+Analysis IDs are made on the server from the date and time the analysis is created, in UTC with
+microseconds, e.g. 20261208T081530.123456Z (see RUN_ID_FORMAT). They are safe in URLs and file
+names, sort in creation order, and are never reused (see new_run_id). Analyses created before this
+scheme keep their 12-character IDs; nothing depends on the format.
 """
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
-import uuid
+import stat
+import sys
+import threading
+import time
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 STATUSES = ("queued", "running", "completed", "failed")
@@ -101,6 +110,33 @@ def iso(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
 
 
+# Analysis IDs: creation instant in UTC, e.g. 20261208T081530.123456Z. Only digits, "T", "." and "Z",
+# so the ID can be used as it is in links and folder names on every operating system.
+RUN_ID_FORMAT = "%Y%m%dT%H%M%S.%fZ"
+_id_lock = threading.Lock()
+_last_instant: datetime | None = None
+
+
+def run_id_for(instant: datetime) -> str:
+    """The analysis ID for a moment in time (any time zone; naive times are taken as local time)."""
+    return instant.astimezone(timezone.utc).strftime(RUN_ID_FORMAT)
+
+
+def new_run_instant() -> datetime:
+    """The current UTC time, always later than every instant this process handed out before.
+
+    Two requests in the same microsecond, or a system clock that is set back, would otherwise give
+    the same ID twice: the second one is moved on by a microsecond. (The database's primary key
+    catches the rest, e.g. another process; see RunStore.create_run.)"""
+    global _last_instant
+    with _id_lock:
+        instant = datetime.now(timezone.utc)
+        if _last_instant is not None and instant <= _last_instant:
+            instant = _last_instant + timedelta(microseconds=1)
+        _last_instant = instant
+        return instant
+
+
 class RunStore:
     def __init__(self, data_dir: str | Path):
         self.data_dir = Path(data_dir)
@@ -128,18 +164,69 @@ class RunStore:
 
     # -- runs ------------------------------------------------------------------------
     def create_run(self, name: str | None, params: dict, created: datetime | None = None) -> dict:
-        created = created or now_local()
-        run_id = uuid.uuid4().hex[:12]
-        self._write("INSERT INTO runs (id, name, created_at, created_year, created_month, status, params_json) "
-                    "VALUES (?, ?, ?, ?, ?, 'queued', ?)",
-                    (run_id, (name or "").strip() or None, iso(created), created.year, created.month,
-                     json.dumps(params, default=str)))
+        """A new queued run. Its ID is its creation time (now, unless `created` is given, e.g. by tests
+        that add history), in UTC with microseconds; see RUN_ID_FORMAT."""
+        instant = created.astimezone(timezone.utc) if created else new_run_instant()
+        created = created or instant.astimezone()          # local time, for the Library and its filters
+        args = ((name or "").strip() or None, iso(created), created.year, created.month,
+                json.dumps(params, default=str))
+        for _ in range(10_000):
+            run_id = run_id_for(instant)
+            if not (self.runs_dir / run_id).exists():     # never reuse a folder, even one left behind
+                try:
+                    self._write("INSERT INTO runs (id, name, created_at, created_year, created_month, status, "
+                                "params_json) VALUES (?, ?, ?, ?, ?, 'queued', ?)", (run_id, *args))
+                    break
+                except sqlite3.IntegrityError:            # taken, e.g. by another process: next microsecond
+                    pass
+            instant += timedelta(microseconds=1)
+        else:  # pragma: no cover - would need 10 000 runs created in the same 10 ms
+            raise RuntimeError("Could not allocate a unique analysis ID.")
         (self.runs_dir / run_id / "input").mkdir(parents=True, exist_ok=True)
         (self.runs_dir / run_id / "output").mkdir(parents=True, exist_ok=True)
         return self.get_run(run_id)
 
     def run_dir(self, run_id: str) -> Path:
         return self.runs_dir / run_id
+
+    def rename_run(self, run_id: str, name: str) -> dict | None:
+        """Give a run a new name (the ID stays). None if there is no such run."""
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("The name can't be empty.")
+        if len(name) > 120:
+            raise ValueError("The name is too long (at most 120 characters).")
+        if not self._write("UPDATE runs SET name=? WHERE id=?", (name, run_id)):
+            return None
+        return self.get_run(run_id)
+
+    def delete_run(self, run_id: str) -> str | None:
+        """Delete a run: its history entry, file records and its folder (inputs and outputs).
+        Returns None when everything is gone, or the folder that could not be removed completely
+        (e.g. a file still open in another program); the run is then gone from the history anyway.
+        The caller makes sure the run is not being processed (RunManager.delete)."""
+        folder = self.run_dir(run_id).resolve()
+        if folder.parent != self.runs_dir.resolve() or not run_id or run_id in (".", ".."):
+            raise ValueError("Not a run folder.")
+        if not self._write("DELETE FROM runs WHERE id=?", (run_id,)):   # run_files: ON DELETE CASCADE
+            raise KeyError(run_id)
+        if not folder.exists():
+            return None
+
+        def writable(func, path, _exc):          # read-only files (e.g. copied from a CD) on Windows
+            try:
+                os.chmod(path, stat.S_IWRITE)
+                func(path)
+            except OSError:
+                pass
+
+        handler = {"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}
+        for attempt in range(3):                 # a file released a moment later (e.g. a video stream)
+            shutil.rmtree(folder, **handler)
+            if not folder.exists():
+                return None
+            time.sleep(0.3 * (attempt + 1))
+        return str(folder)
 
     def set_status(self, run_id: str, status: str, error: str | None = None):
         if status not in STATUSES:

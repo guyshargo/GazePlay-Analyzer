@@ -4,6 +4,13 @@ and the ground truth, for end-to-end testing without real recordings or YOLO mod
 Script (eye-tracking time):  0-20 s ball in hand, 20-40 block, 40-55 toy car, 55-70 hands free.
 Gaze:                        0-20 ball (10-12 background), 20-40 ball, 40-55 car, 55-70 block.
 The room camera starts 7.3 s before the glasses.
+
+Two room cameras (make_multicam): the same session filmed from two angles, each with moments the
+other camera has to fill in (eye-tracking time):
+  room_occluded.mp4   room camera 1 (25 fps, starts 7.3 s before the glasses): a box hides the
+                      child's hands 22-28 s; the block is not recognisable 32-36 s.
+  room_camera_2.mp4   room camera 2, mirrored angle (30 fps, 960x540, starts 4.1 s before the
+                      glasses): a box hides the hands 44-50 s; the ball is not recognisable 5-9 s.
 """
 from __future__ import annotations
 
@@ -23,6 +30,13 @@ from gazeplay.sync import ffmpeg_exe  # noqa: E402
 
 FPS = 25
 OFFSET = 7.3
+OFFSET2 = 4.1            # room camera 2: room 2 time = eye-tracking time + OFFSET2
+FPS2 = 30
+ROOM2_DUR = 76.0
+ROOM1_HIDDEN = (22.0, 28.0)      # eye-tracking time: hands hidden from room camera 1
+ROOM1_MISSED = (32.0, 36.0)      # block not recognisable in room camera 1
+ROOM2_HIDDEN = (44.0, 50.0)      # hands hidden from room camera 2
+ROOM2_MISSED = (5.0, 9.0)        # ball not recognisable in room camera 2
 EGO_DUR = 70.0
 ROOM_DUR = 80.0
 SR = 16000
@@ -121,11 +135,58 @@ def ego_frame(te: float):
     return img
 
 
-def write_video(path: Path, frames_fn, dur, size):
-    vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), FPS, size)
-    for i in range(int(dur * FPS)):
-        vw.write(frames_fn(i / FPS))
+def write_video(path: Path, frames_fn, dur, size, fps=FPS):
+    vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+    for i in range(int(dur * fps)):
+        vw.write(frames_fn(i / fps))
     vw.release()
+
+
+GREY = (150, 150, 150)
+_HSV = {"ball": [((0, 120, 80), (8, 255, 255)), ((172, 120, 80), (180, 255, 255))],
+        "block": [((105, 120, 80), (130, 255, 255))]}
+
+
+def _within(te, window):
+    return window[0] <= te < window[1]
+
+
+def _unrecognisable(img, name):
+    """Paint an object dull grey-brown, so the (colour-based) detector misses it."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    mask = np.zeros(img.shape[:2], np.uint8)
+    for lo, hi in _HSV[name]:
+        mask |= cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
+    img[mask > 0] = (95, 105, 115)
+    return img
+
+
+def _hide_hands(img):
+    """A box in front of the child: covers the hands, forearms and the toys on the floor."""
+    cv2.rectangle(img, (370, 362), (690, 610), GREY, -1)
+    return img
+
+
+def room_occluded_frame(tr: float):
+    """Room camera 1 for the two-camera session (same clock as room_camera.mp4)."""
+    te = tr - OFFSET
+    img = room_frame(tr)
+    if _within(te, ROOM1_HIDDEN):
+        _hide_hands(img)
+    if _within(te, ROOM1_MISSED):
+        _unrecognisable(img, "block")
+    return img
+
+
+def room2_frame(t2: float):
+    """Room camera 2: the same room from the opposite side (mirrored), smaller and at 30 fps."""
+    te = t2 - OFFSET2
+    img = room_frame(te + OFFSET)
+    if _within(te, ROOM2_HIDDEN):
+        _hide_hands(img)
+    if _within(te, ROOM2_MISSED):
+        _unrecognisable(img, "ball")
+    return cv2.resize(cv2.flip(img, 1), (960, 540), interpolation=cv2.INTER_AREA)
 
 
 def make_audio(rng):
@@ -217,6 +278,38 @@ def ground_truth(rate=5.0, glasses3=False):
     return out
 
 
+def make_multicam(out_dir: Path, room_audio: np.ndarray | None = None):
+    """The two-camera files (see the module docstring). The sound of room camera 2 is the room sound
+    from its own moment on, through another microphone."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if room_audio is None:
+        room_audio, _ = make_audio(np.random.default_rng(7))
+    rng = np.random.default_rng(11)
+    s0 = int(round((OFFSET - OFFSET2) * SR))           # room 1 time at which room camera 2 starts
+    a2 = room_audio[s0: s0 + int(ROOM2_DUR * SR)].copy()
+    a2 = np.convolve(a2, np.ones(3) / 3, mode="same") * 0.8 + rng.normal(0, 0.025, len(a2))
+    write_video(out_dir / "_room1.mp4", room_occluded_frame, ROOM_DUR, (1280, 720))
+    write_video(out_dir / "_room2.mp4", room2_frame, ROOM2_DUR, (960, 540), fps=FPS2)
+    write_wav(out_dir / "_room1.wav", room_audio)
+    write_wav(out_dir / "_room2.wav", a2.astype(np.float32))
+    mux(out_dir / "_room1.mp4", out_dir / "_room1.wav", out_dir / "room_occluded.mp4")
+    mux(out_dir / "_room2.mp4", out_dir / "_room2.wav", out_dir / "room_camera_2.mp4")
+    for f in ("_room1.mp4", "_room2.mp4", "_room1.wav", "_room2.wav"):
+        (out_dir / f).unlink()
+
+
+def ground_truth_multicam(rate=10.0):
+    """(time, interacted object, which camera(s) can see it) on the eye-tracking clock."""
+    out = []
+    for k in range(int(EGO_DUR * rate)):
+        te = k / rate
+        h = held_object(te) or "No object in hand"
+        cam1 = not (_within(te, ROOM1_HIDDEN) or (_within(te, ROOM1_MISSED) and h == "block"))
+        cam2 = not (_within(te, ROOM2_HIDDEN) or (_within(te, ROOM2_MISSED) and h == "ball"))
+        out.append((te, h, "both cameras" if cam1 and cam2 else "room video" if cam1 else "room video 2"))
+    return out
+
+
 def main(out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(7)
@@ -231,6 +324,7 @@ def main(out_dir: Path):
         (out_dir / f).unlink()
     make_gaze_tsv(out_dir / "gaze_export.tsv", rng)
     make_gazedata_gz(out_dir / "gazedata.gz", rng)
+    make_multicam(out_dir, room_audio)
     print("written to", out_dir)
 
 

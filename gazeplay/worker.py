@@ -75,7 +75,9 @@ def run_worker(run_id: str, paths: dict, settings, out_dir: str, queue, cancel, 
                  eta_s=None, logs=[])
         backend = _backend()
         result = run_analysis(paths["ego"], paths["room"], paths["gaze"], out_dir, settings,
-                              progress_cb=progress, cancel=cancel, backend=backend)
+                              progress_cb=progress, cancel=cancel, backend=backend,
+                              room2_video=paths.get("room2"))
+        result.pop("timeline", None)    # the per-time-point table stays in this process
         queue.put(("done", result))
     except Cancelled:
         queue.put(("cancelled", "Cancelled by the user."))

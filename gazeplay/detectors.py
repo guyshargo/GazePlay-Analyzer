@@ -1,15 +1,14 @@
 """Detection back-end built on Ultralytics YOLOE (objects) and YOLO pose (people).
 
 The rest of the pipeline only talks to the small interface defined here
-(`prepare_objects`, `detect_objects`, `detect_people`, `discover_objects`,
-`reset_tracking`), so another detector can be plugged in without touching
+(`prepare_objects`, `detect_objects`, `detect_people`, `reset_tracking`),
+so another detector can be plugged in without touching
 the analysis code (the test-suite uses a colour-based mock).
 """
 from __future__ import annotations
 
 import contextlib
 import os
-from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,7 +25,6 @@ def norm_name(name: str) -> str:
 @dataclass
 class Detection:
     label: str
-    conf: float
     box: np.ndarray                    # [x1, y1, x2, y2] in frame pixels
     polygon: np.ndarray | None = None  # (N, 2) segmentation outline in frame pixels
 
@@ -37,7 +35,7 @@ class Detection:
     def shifted(self, dx: float, dy: float) -> "Detection":
         off = np.array([dx, dy, dx, dy], dtype=np.float32)
         poly = None if self.polygon is None else self.polygon + np.array([dx, dy], dtype=np.float32)
-        return Detection(self.label, self.conf, self.box + off, poly)
+        return Detection(self.label, self.box + off, poly)
 
 
 @dataclass
@@ -58,9 +56,9 @@ def box_iou(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def suppress_cross_class(dets: list[Detection], iou_thr: float = 0.7) -> list[Detection]:
-    """One label per physical object: drop a box that overlaps a more confident one."""
+    """One label per physical object, preserving the detector's original output order."""
     kept: list[Detection] = []
-    for d in sorted(dets, key=lambda d: -d.conf):
+    for d in dets:
         if all(box_iou(d.box, k.box) < iou_thr for k in kept):
             kept.append(d)
     return kept
@@ -229,7 +227,6 @@ class UltralyticsBackend:
         if res.boxes is None or len(res.boxes) == 0:
             return []
         xyxy = res.boxes.xyxy.cpu().numpy().astype(np.float32)
-        conf = res.boxes.conf.cpu().numpy()
         cls = res.boxes.cls.cpu().numpy()
         polys = res.masks.xy if getattr(res, "masks", None) is not None else None
         dets = []
@@ -237,7 +234,7 @@ class UltralyticsBackend:
             poly = None
             if polys is not None and i < len(polys) and len(polys[i]) >= 3:
                 poly = np.asarray(polys[i], dtype=np.float32)
-            dets.append(Detection(name_of(cls[i]), float(conf[i]), xyxy[i], poly))
+            dets.append(Detection(name_of(cls[i]), xyxy[i], poly))
         return suppress_cross_class(dets)
 
     def detect_people(self, image: np.ndarray, imgsz: int) -> list[Person]:
@@ -265,25 +262,3 @@ class UltralyticsBackend:
         kc = (res.keypoints.conf.cpu().numpy() if res.keypoints.conf is not None
               else np.ones(xy.shape[:2], dtype=np.float32))
         return [Person(int(ids[i]), float(confs[i]), boxes[i], xy[i], kc[i]) for i in range(len(boxes))]
-
-    def discover_objects(self, images: list[np.ndarray], imgsz: int = 640) -> dict:
-        model, name = self._load(self._YOLOE, self.settings.discovery_model, "prompt-free discovery")
-        stats = defaultdict(lambda: {"frames": 0, "conf": [], "area": []})
-        for img in images:
-            res = model.predict(img, imgsz=imgsz, conf=0.30, verbose=False, device=self.device)[0]
-            if res.boxes is None or len(res.boxes) == 0:
-                continue
-            name_of = self._names(res)
-            h, w = img.shape[:2]
-            seen = set()
-            for b, c, k in zip(res.boxes.xyxy.cpu().numpy(), res.boxes.conf.cpu().numpy(),
-                               res.boxes.cls.cpu().numpy()):
-                label = str(name_of(k)).strip().lower()
-                seen.add(label)
-                stats[label]["conf"].append(float(c))
-                stats[label]["area"].append(float((b[2] - b[0]) * (b[3] - b[1]) / (w * h)))
-            for label in seen:
-                stats[label]["frames"] += 1
-        del model
-        return {k: {"frames": v["frames"], "mean_conf": float(np.mean(v["conf"])),
-                    "median_area": float(np.median(v["area"]))} for k, v in stats.items()}

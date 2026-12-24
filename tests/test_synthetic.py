@@ -35,7 +35,8 @@ def run(objects=("ball", "block", "toy car"), out=None, gaze_file="gaze_export.t
 
 
 def timeline(result) -> pd.DataFrame:
-    return pd.read_excel(result["files"]["excel"], sheet_name="Timeline", keep_default_na=False)
+    """One row per time point (the analysis keeps it in memory; it is not saved to a file)."""
+    return result["timeline"].copy()
 
 
 def accuracy(result, glasses3=False):
@@ -93,9 +94,14 @@ def test_selected_segments():
     assert n > 150 and acc_i > 0.97 and acc_g > 0.97, (acc_i, acc_g, n)
 
 
-def test_auto_discovery():
-    res = run(objects=(), out=ROOT / "tests" / "out_auto", make_review_video=False)
-    assert set(res["objects"]) == {"ball", "block", "toy car"}, res["objects"]
+def test_objects_required():
+    """Without named objects, the analysis stops (no automatic discovery or default toys)."""
+    try:
+        run(objects=(), out=ROOT / "tests" / "out_none", make_review_video=False)
+    except ValueError as exc:
+        assert "No objects specified" in str(exc)
+    else:
+        raise AssertionError("Expected ValueError when no objects are specified")
 
 
 if __name__ == "__main__":
@@ -111,5 +117,5 @@ if __name__ == "__main__":
     print("Glasses 3 gazedata.gz ok")
     test_selected_segments()
     print("selected segments ok")
-    test_auto_discovery()
-    print("auto-discovery ok")
+    test_objects_required()
+    print("objects required ok")

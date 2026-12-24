@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from gazeplay.config import APP_NAME, APP_VERSION, DATA_DIR  # noqa: E402
+from gazeplay.config import APP_NAME, DATA_DIR  # noqa: E402
 from gazeplay.runs import InstanceLock  # noqa: E402
 from gazeplay.web.server import app, cleanup_old_uploads, runs  # noqa: E402
 
@@ -46,7 +46,7 @@ def main():
         return
     cleanup_old_uploads()
     store, manager = runs()          # run history + background analyses (queued runs resume)
-    print(f"\n  {APP_NAME} {APP_VERSION}\n  Open {url} in your browser (keep this window open).\n"
+    print(f"\n  {APP_NAME}\n  Open {url} in your browser (keep this window open).\n"
           f"  Run history: {store.data_dir}  (up to {manager.max_concurrent} analyses at a time)\n"
           f"  Press Ctrl+C to quit.\n")
     if not args.no_browser:

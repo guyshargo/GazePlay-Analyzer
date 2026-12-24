@@ -14,6 +14,7 @@ import queue as queue_mod
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from dataclasses import fields
 from pathlib import Path
 
@@ -21,7 +22,8 @@ from .config import Settings
 from .runs import RunStore
 from .worker import run_worker
 
-INPUT_KINDS = {"pov_video": "ego", "room_video": "room", "gaze_data": "gaze"}
+INPUT_KINDS = {"pov_video": "ego", "room_video": "room", "room2_video": "room2", "gaze_data": "gaze"}
+REQUIRED_INPUTS = ("ego", "room", "gaze")    # room2 (a second room camera) is optional
 OUTPUT_KINDS = {"excel": "excel", "video": "review_video", "json": "summary_json"}
 CANCEL_GRACE_S = 60      # a cancelled run that has not stopped by then is terminated
 
@@ -47,6 +49,9 @@ class RunManager:
         self._wake = threading.Event()
         self._ctx = mp.get_context("spawn")    # same behaviour on Windows, macOS and Linux
         self._started = False
+        self._pass_cv = threading.Condition()  # scheduler passes: numbered, so submit() can wait for one
+        self._pass_no = 0                      # number of the latest pass that started
+        self._done_no = 0                      # number of the latest pass that finished
 
     # -- public ---------------------------------------------------------------------
     def start(self):
@@ -58,8 +63,21 @@ class RunManager:
         threading.Thread(target=self._dispatch_loop, name="gazeplay-dispatcher", daemon=True).start()
         self._wake.set()
 
-    def submit(self, run_id: str):
-        self._wake.set()
+    def submit(self, run_id: str, wait_s: float = 0.0):
+        """Tell the scheduler about a new queued run. With wait_s, wait (at most that long) until the
+        scheduler has looked at the queue again, so the run's status then says whether it started
+        or is waiting for a free slot."""
+        with self._pass_cv:
+            need = self._pass_no + 1           # the first pass that starts from now on sees the run
+            self._wake.set()
+            if wait_s > 0 and self._started:
+                self._pass_cv.wait_for(lambda: self._done_no >= need, timeout=wait_s)
+
+    @contextmanager
+    def staging(self):
+        """Keep the dispatcher from launching a queued run until its inputs are in place."""
+        with self._lock:
+            yield
 
     def cancel(self, run_id: str) -> bool:
         with self._lock:
@@ -74,6 +92,18 @@ class RunManager:
                 self.store.set_status(run_id, "failed", "Cancelled before it started.")
                 return True
         return False
+
+    def delete(self, run_id: str) -> str | None:
+        """Delete a run that is not being processed (a queued one leaves the queue). Raises
+        RuntimeError for a running run (cancel it first) and KeyError for an unknown one. Returns
+        None, or the folder that could not be removed completely."""
+        with self._lock:                       # the scheduler cannot start it meanwhile
+            run = self.store.get_run(run_id)
+            if not run:
+                raise KeyError(run_id)
+            if run_id in self._active or run["status"] == "running":
+                raise RuntimeError("This analysis is running. Cancel it first, then delete it.")
+            return self.store.delete_run(run_id)
 
     def live(self, run_id: str, status: str) -> dict | None:
         """Progress of a queued or running run (None otherwise)."""
@@ -111,11 +141,18 @@ class RunManager:
     def _dispatch_loop(self):
         while True:
             self._wake.wait(timeout=2.0)
-            self._wake.clear()
+            with self._pass_cv:
+                self._wake.clear()
+                self._pass_no += 1
+                no = self._pass_no
             try:
                 self._dispatch()
             except Exception:
                 traceback.print_exc()
+            finally:
+                with self._pass_cv:
+                    self._done_no = no
+                    self._pass_cv.notify_all()
 
     def _dispatch(self):
         with self._lock:
@@ -133,7 +170,8 @@ class RunManager:
             for f in self.store.files(run_id):
                 if f["role"] == "input" and f["kind"] in INPUT_KINDS:
                     paths[INPUT_KINDS[f["kind"]]] = str(self.store.runs_dir / f["path"])
-            missing = [k for k in ("ego", "room", "gaze") if k not in paths or not Path(paths[k]).exists()]
+            missing = [k for k in REQUIRED_INPUTS if k not in paths or not Path(paths[k]).exists()]
+            missing += [k for k in paths if k not in REQUIRED_INPUTS and not Path(paths[k]).exists()]
             if missing:
                 raise FileNotFoundError("Input file(s) missing from the run folder: " + ", ".join(missing))
             out_dir = self.store.run_dir(run_id) / "output"

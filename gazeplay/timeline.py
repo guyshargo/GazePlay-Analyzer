@@ -5,7 +5,7 @@ from collections import Counter
 
 import pandas as pd
 
-from .config import (CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE, MULTI_SEP, NO_GAZE, NON_OBJECT_GAZE,
+from .config import (CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE, MULTI_SEP, NO_GAZE, NO_OBJECT, NON_OBJECT_GAZE,
                      NON_OBJECT_INTERACTION, OUTSIDE_VIEW)
 
 COL_TS = "Timestamp"
@@ -82,8 +82,6 @@ def build_timeline(times, room_samples, gaze_samples, offset_s: float, settings)
             "Gaze X (px)": None if gs.gaze is None else round(gs.gaze[0], 1),
             "Gaze Y (px)": None if gs.gaze is None else round(gs.gaze[1], 1),
             "Eye Movement": gs.movement or "",
-            "Interaction Confidence": round(rs.confidence, 2),
-            "Gaze Confidence": round(gs.confidence, 2),
             "Interacted (unsmoothed)": raw_inter[i],
             "Gazed-at (unsmoothed)": raw_gaze[i],
         })
@@ -108,17 +106,8 @@ def play_bouts(df: pd.DataFrame, dt: float) -> pd.DataFrame:
     gazes = df[COL_GAZE].tolist()
     times = df[COL_T].tolist()
     dur = row_durations(times, dt)
-    bouts, start = [], None
-    for i in range(len(labels) + 1):
-        cur = labels[i] if i < len(labels) else None
-        is_obj = bool(cur and interaction_objects(cur))
-        if start is not None and (not is_obj or cur != labels[start]):
-            bouts.append((start, i - 1))
-            start = None
-        if is_obj and start is None:
-            start = i
     rows = []
-    for n, (a, b) in enumerate(bouts, 1):
+    for n, (a, b) in enumerate(bout_ranges(labels), 1):
         objs = interaction_objects(labels[a])
         idx = range(a, b + 1)
         valid = [i for i in idx if gazes[i] not in (NO_GAZE, OUTSIDE_VIEW)]
@@ -149,6 +138,67 @@ def play_bouts(df: pd.DataFrame, dt: float) -> pd.DataFrame:
             "Looked at It?", "Time to First Look (s)", "Gaze Data Coverage (%)",
             "Other Things Looked At", "Start (s)"]
     return pd.DataFrame(rows, columns=cols)
+
+
+def bout_ranges(labels: list[str]) -> list[tuple[int, int]]:
+    """(first, last) row of each play bout: a continuous run of the same object label."""
+    bouts, start = [], None
+    for i in range(len(labels) + 1):
+        cur = labels[i] if i < len(labels) else None
+        is_obj = bool(cur and interaction_objects(cur))
+        if start is not None and (not is_obj or cur != labels[start]):
+            bouts.append((start, i - 1))
+            start = None
+        if is_obj and start is None:
+            start = i
+    return bouts
+
+
+def play_sections(df: pd.DataFrame, dt: float, vocabulary: list[str] | None = None) -> list[dict]:
+    """For each object, its play sections (the play bouts with it) and, for each section:
+
+    * what else the child looked at, with the seconds: other objects and "No object" (valid gaze on
+      none of the listed objects). Moments without gaze data or with the gaze outside the camera
+      picture are not counted: what was looked at cannot be seen;
+    * how many times the gaze was on the played object and how many times off it ("in" and "out"
+      of its outline, within the gaze accuracy margin): each continuous stretch counts once. The
+      same unknown moments are skipped, so a blink does not split a look into two.
+
+    Uses the smoothed labels, like the other statistics. A bout with two objects in hand
+    ("ball + block") is a section of each of them; looking at either counts as on the played object.
+    """
+    labels = df[COL_INTER].tolist()
+    gazes = df[COL_GAZE].tolist()
+    times = df[COL_T].tolist()
+    dur = row_durations(times, dt)
+    by_object: dict[str, list[dict]] = {}
+    for n, (a, b) in enumerate(bout_ranges(labels), 1):
+        objs = interaction_objects(labels[a])
+        others, states = Counter(), []
+        for i in range(a, b + 1):
+            g = gazes[i]
+            if g in (NO_GAZE, OUTSIDE_VIEW):
+                continue
+            state = "in" if g in objs else "out"
+            if state == "out":
+                others[g] += dur[i]
+            if not states or states[-1] != state:
+                states.append(state)
+        end = times[b] + dur[b]
+        for obj in objs:
+            by_object.setdefault(obj, []).append({
+                "bout": n,
+                "start": fmt_ts(times[a]), "end": fmt_ts(end),
+                "start_s": round(times[a], 3), "end_s": round(end, 3),
+                "duration_s": round(end - times[a], 2),
+                "with": [o for o in objs if o != obj],
+                "looked_at": [{"label": k, "seconds": round(v, 2)}
+                              for k, v in sorted(others.items(), key=lambda kv: (-kv[1], kv[0] == NO_OBJECT, kv[0]))],
+                "gaze_in": states.count("in"),
+                "gaze_out": states.count("out"),
+            })
+    order = [o for o in (vocabulary or []) if o in by_object] + sorted(o for o in by_object if o not in (vocabulary or []))
+    return [{"object": o, "sections": by_object[o]} for o in order]
 
 
 def per_object_stats(df: pd.DataFrame, bouts: pd.DataFrame, dt: float, vocabulary: list[str],
@@ -254,7 +304,7 @@ def summary_metrics(df: pd.DataFrame, bouts: pd.DataFrame, dt: float) -> dict:
 
 # Validated categorical palette (colour-blind safe in this fixed order). Objects beyond the
 # eighth share a neutral "other" colour rather than receiving generated hues.
-CATEGORICAL = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+CATEGORICAL = ["#0b6fe0", "#fc7610", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 OTHER_COLOR = "#8a8984"
 
 

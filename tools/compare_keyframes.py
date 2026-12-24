@@ -172,8 +172,7 @@ def main():
     args = ap.parse_args()
 
     if args.mock:
-        sys.path.insert(0, str(ROOT / "tests"))
-        from mock_backend import MockBackend
+        from tests.mock_backend import MockBackend
         backend = MockBackend()
     else:
         from gazeplay.detectors import UltralyticsBackend
@@ -192,7 +191,7 @@ def main():
             res = run_analysis(str(clip["ego"]), str(clip["room"]), str(clip["gaze"]), out / f"clip{n}_{label}", s,
                                backend=backend)
             res["_seconds"] = time.time() - t0
-            res["_timeline"] = pd.read_excel(res["files"]["excel"], sheet_name="Timeline", keep_default_na=False)
+            res["_timeline"] = res["timeline"]        # one row per time point (in memory; not saved)
             res["_bouts"] = pd.DataFrame(res["bouts"])
             results[label] = res
             d = res["detection"]

@@ -71,10 +71,10 @@ with sync_playwright() as p:
     pg.click("#runBtn")
     pg.wait_for_selector("#startDialog[open]", timeout=20000)
     body = run_bodies[-1]
-    check(body["name"] == "02\\01\\2027_23:59", f"request name = click time: {body['name']}")
+    check(body["name"] == "" and body["clicked_at"].startswith("2027-01-02T23:59:30"), f"request carries the click time: {body}")
     check(pg.inner_text("#startDialogTitle") == '"02\\01\\2027_23:59" has started.', pg.inner_text("#startDialogTitle"))
     rid = pg.get_attribute("#startDialogFollow", "href").split("/")[-1]
-    check(store.get_run(rid)["name"] == "02\\01\\2027_23:59", "stored with that name; the ID stays the date-time ID")
+    check(store.get_run(rid)["name"] == "02\\01\\2027_23:59" and rid == "02-01-2027_23-59", f"ID and name are that time: {rid}")
     pg.evaluate("window.Date = Object.getPrototypeOf(Date)")
     pg.click("#startDialogFollow")
 

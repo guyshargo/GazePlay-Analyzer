@@ -141,7 +141,8 @@ with sync_playwright() as p:
     print("\n4. No offset section and no step circle")
     check(pg.locator("#offsetInput, #offsetInput2, .step-btn, #returnAudioBtn, #offsetTitle").count() == 0
           and pg.locator("#syncBar >> text=Synchronisation offset").count() == 0, "the Synchronisation offset section is gone")
-    check(pg.locator("#syncBar .sb-grid > .sb-cell").count() == 2, "two parts left: Check the alignment, Synchronisation settings")
+    check(pg.locator(".vgrid > #transportBar .tp").count() == 5 and pg.locator("#syncBar .tp").count() == 0,
+          "playback controls sit with the videos, not in the settings box")
 
     print("\n5. Move the video segments separately")
     pg.check("#separateChk")
@@ -219,6 +220,20 @@ with sync_playwright() as p:
           f"time points only inside the confirmed part ({res['t0']:.2f}-{res['t1']:.2f})")
     print("   results tile:", pg.inner_text(".stat:nth-child(4) .detail"))
     pg.screenshot(path=OUT + "v4_run_completed.png", full_page=True)
+    check(pg.locator(".tl-now").count() == 0, "the position is shown on the videos only")
+    check(pg.evaluate("$('#transportBar').getBoundingClientRect().top >= Math.max(...[...document.querySelectorAll('.tlwrap')].map(e => e.getBoundingClientRect().bottom))"),
+          "playback controls are under the timelines")
+    print("\n8. Clear all inputs")
+    pg.click("#startDialogClose") if pg.locator("#startDialog[open]").count() else None
+    pg.goto(os.environ.get("GAZEPLAY_URL", "http://127.0.0.1:8765/") + "#/new")
+    pg.fill("#runName", "temporary")
+    pg.click("#clearBtn"); pg.click("#askCancel")
+    check(pg.evaluate("!!state.files.ego && state.objects.length > 0"), "Cancel keeps everything")
+    pg.click("#clearBtn"); pg.click("#askOk")
+    pg.wait_for_selector("#syncBar[data-state=waiting]", timeout=5000)
+    check(pg.evaluate("Object.values(state.files).every(f => !f) && !state.objects.length && !VideoSync.getConfirmed()")
+          and pg.input_value("#runName") == "" and pg.is_disabled("#clearBtn") and pg.is_disabled("#runBtn"),
+          "videos, gaze data, objects, name and sync are cleared")
     check(not errors, f"no browser errors {errors}")
     b.close()
 

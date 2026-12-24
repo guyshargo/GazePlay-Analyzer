@@ -11,23 +11,24 @@ can be moved or mounted elsewhere (e.g. as a Docker volume) without breaking the
 The database is created automatically; nothing needs to be installed or configured. Every write
 is a short transaction of its own; no transaction is ever held open while a video is processed.
 
-Analysis IDs are made on the server from the date and time the analysis is created, in UTC with
-microseconds, e.g. 20261208T081530.123456Z (see RUN_ID_FORMAT). They are safe in URLs and file
-names, sort in creation order, and are never reused (see new_run_id). Analyses created before this
-scheme keep their 12-character IDs; nothing depends on the format.
+An analysis ID is the date and time the analysis was started (the Run analysis click), in local
+time: DD-MM-YYYY_HH-MM, e.g. 24-12-2026_14-05. It is the same timestamp an analysis without a typed
+name is called, DD\\MM\\YYYY_HH:MM, written with "-" because "\\" and ":" can't be used in folder names
+or links. A second analysis in the same minute gets 24-12-2026_14-05_2, and so on. Analyses created
+by earlier versions keep their old IDs; nothing depends on the format.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
 import sys
-import threading
 import time
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 STATUSES = ("queued", "running", "completed", "failed")
@@ -110,31 +111,25 @@ def iso(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
 
 
-# Analysis IDs: creation instant in UTC, e.g. 20261208T081530.123456Z. Only digits, "T", "." and "Z",
-# so the ID can be used as it is in links and folder names on every operating system.
-RUN_ID_FORMAT = "%Y%m%dT%H%M%S.%fZ"
-_id_lock = threading.Lock()
-_last_instant: datetime | None = None
+# Analysis IDs: the local date and time the analysis was started, e.g. 24-12-2026_14-05. Only digits,
+# "-" and "_", so the ID can be used as it is in links and folder names on every operating system.
+RUN_ID_FORMAT = "%d-%m-%Y_%H-%M"
+_ID_RE = re.compile(r"^(\d{2})-(\d{2})-(\d{4})_(\d{2})-(\d{2})(?:_(\d+))?$")
 
 
-def run_id_for(instant: datetime) -> str:
-    """The analysis ID for a moment in time (any time zone; naive times are taken as local time)."""
-    return instant.astimezone(timezone.utc).strftime(RUN_ID_FORMAT)
+def run_id_for(when: datetime) -> str:
+    """The analysis ID for a start time, using the clock time of `when` as it is."""
+    return when.strftime(RUN_ID_FORMAT)
 
 
-def new_run_instant() -> datetime:
-    """The current UTC time, always later than every instant this process handed out before.
-
-    Two requests in the same microsecond, or a system clock that is set back, would otherwise give
-    the same ID twice: the second one is moved on by a microsecond. (The database's primary key
-    catches the rest, e.g. another process; see RunStore.create_run.)"""
-    global _last_instant
-    with _id_lock:
-        instant = datetime.now(timezone.utc)
-        if _last_instant is not None and instant <= _last_instant:
-            instant = _last_instant + timedelta(microseconds=1)
-        _last_instant = instant
-        return instant
+def run_name_for(run_id: str) -> str:
+    r"""The default name matching an ID: DD\MM\YYYY_HH:MM, with " (2)" etc. for a later analysis of
+    the same minute. An ID of another format is returned unchanged."""
+    m = _ID_RE.match(run_id)
+    if not m:
+        return run_id
+    day, month, year, hour, minute, n = m.groups()
+    return f"{day}\\{month}\\{year}_{hour}:{minute}" + (f" ({n})" if n else "")
 
 
 class RunStore:
@@ -164,23 +159,24 @@ class RunStore:
 
     # -- runs ------------------------------------------------------------------------
     def create_run(self, name: str | None, params: dict, created: datetime | None = None) -> dict:
-        """A new queued run. Its ID is its creation time (now, unless `created` is given, e.g. by tests
-        that add history), in UTC with microseconds; see RUN_ID_FORMAT."""
-        instant = created.astimezone(timezone.utc) if created else new_run_instant()
-        created = created or instant.astimezone()          # local time, for the Library and its filters
-        args = ((name or "").strip() or None, iso(created), created.year, created.month,
-                json.dumps(params, default=str))
-        for _ in range(10_000):
-            run_id = run_id_for(instant)
-            if not (self.runs_dir / run_id).exists():     # never reuse a folder, even one left behind
-                try:
-                    self._write("INSERT INTO runs (id, name, created_at, created_year, created_month, status, "
-                                "params_json) VALUES (?, ?, ?, ?, ?, 'queued', ?)", (run_id, *args))
-                    break
-                except sqlite3.IntegrityError:            # taken, e.g. by another process: next microsecond
-                    pass
-            instant += timedelta(microseconds=1)
-        else:  # pragma: no cover - would need 10 000 runs created in the same 10 ms
+        """A new queued run, started at `created` (now if not given). Its ID is that date and time
+        (see RUN_ID_FORMAT); without a name it is named after the same timestamp."""
+        created = created or now_local()
+        base = run_id_for(created)
+        name = (name or "").strip()
+        args = (iso(created), created.year, created.month, json.dumps(params, default=str))
+        for n in range(1, 10_000):
+            run_id = base if n == 1 else f"{base}_{n}"
+            if (self.runs_dir / run_id).exists():         # never write into a folder left behind
+                continue
+            try:
+                self._write("INSERT INTO runs (id, name, created_at, created_year, created_month, status, "
+                            "params_json) VALUES (?, ?, ?, ?, ?, 'queued', ?)",
+                            (run_id, name or run_name_for(run_id), *args))
+                break
+            except sqlite3.IntegrityError:                # taken in this minute: next number
+                pass
+        else:  # pragma: no cover - would need 10 000 runs started in the same minute
             raise RuntimeError("Could not allocate a unique analysis ID.")
         (self.runs_dir / run_id / "input").mkdir(parents=True, exist_ok=True)
         (self.runs_dir / run_id / "output").mkdir(parents=True, exist_ok=True)

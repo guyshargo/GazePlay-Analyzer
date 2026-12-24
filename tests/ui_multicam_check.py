@@ -23,7 +23,7 @@ D = str(ROOT / "synthetic") + "/"
 OUT = ROOT / "screenshots"
 OUT.mkdir(exist_ok=True)
 URL = os.environ.get("GAZEPLAY_URL", "http://127.0.0.1:8765/")
-ID_RE = re.compile(r"^\d{8}T\d{6}\.\d{6}Z$")
+ID_RE = re.compile(r"^\d{2}-\d{2}-\d{4}_\d{2}-\d{2}(_\d+)?$")
 fails = []
 
 
@@ -138,7 +138,8 @@ with sync_playwright() as p:
     href = pg.get_attribute("#startDialogFollow", "href")
     rid = href.split("/")[-1]
     check(title == '"Two cameras" has started.' and "background" in msg, f"popup: {title}")
-    check(ID_RE.match(rid) is not None and rid in msg, f"date-time analysis ID in the popup and link: {rid}")
+    shown = pg.evaluate("id => idStamp(id)", rid)
+    check(ID_RE.match(rid) is not None and shown in msg, f"timestamp ID in the popup and link: {rid}")
     check(pg.locator("#startedNote").count() == 0 and "started" not in pg.inner_text("#setupView .runbar"),
           "no success message at the bottom of the page")
     pg.screenshot(path=str(OUT / "m2_popup.png"))
@@ -155,7 +156,7 @@ with sync_playwright() as p:
     pg.click("#runBtn"); pg.wait_for_selector("#startDialog[open]", timeout=20000)
     pg.click("#startDialogFollow")
     pg.wait_for_selector("#runView:not([hidden])")
-    check(re.match(r"^#/runs/\d{8}T\d{6}\.\d{6}Z$", pg.evaluate("location.hash")) is not None
+    check(re.match(r"^#/runs/\d{2}-\d{2}-\d{4}_\d{2}-\d{2}(_\d+)?$", pg.evaluate("location.hash")) is not None
           and not pg.evaluate("document.getElementById('startDialog').open"), "Follow opens the analysis page (and closes the popup)")
 
     print("\n5. Error instead of the success popup")
@@ -178,7 +179,7 @@ with sync_playwright() as p:
     pg.wait_for_selector("#resultsBlock:not([hidden])", timeout=240000)
     check(pg.locator("#origVideos video").count() == 3, "three video-segment previews")
     kinds = pg.evaluate("state.run.data.files.map(f => f.kind)")
-    check("room2_video" in kinds and pg.locator(".callout.info").count() == 1, f"room video 2 stored, cameras summary shown {kinds}")
+    check("room2_video" in kinds and pg.locator(".callout.info").count() == 0, f"room video 2 stored, no cameras summary box {kinds}")
     pg.screenshot(path=str(OUT / "m4_results.png"), full_page=True)
     pg.goto(URL + "#/library"); pg.wait_for_selector(f"#libTable tr[data-id='{rid}']")
     check("room_camera_2.mp4" in pg.inner_text(f"#libTable tr[data-id='{rid}'] .inputs-cell"), "library lists room video 2")

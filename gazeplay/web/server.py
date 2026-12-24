@@ -436,9 +436,14 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July", "Augus
           "October", "November", "December"]
 
 
-def default_run_name(when: datetime | None = None) -> str:
-    r"""The name an analysis gets when none is typed: its date and time, DD\MM\YYYY_HH:MM."""
-    return (when or datetime.now()).strftime("%d\\%m\\%Y_%H:%M")
+def start_time(value) -> datetime | None:
+    """The time of the Run analysis click, sent by the page as ISO 8601 with its UTC offset.
+    None (the server's own time is used) when it is missing or not such a time."""
+    try:
+        when = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return when if when.tzinfo and 2000 <= when.year <= 9999 else None
 
 
 def _place(src: Path, dest: Path):
@@ -538,9 +543,8 @@ def run():
     except (TypeError, ValueError) as exc:
         return jsonify(error=str(exc)), 400
     store, manager = runs()
-    # the page sends the time of the Run analysis click as the default name (DD\MM\YYYY_HH:MM);
-    # a request without a name gets the time it arrived, in the same format
-    name = str(data.get("name") or "").strip()[:120] or default_run_name()
+    # the ID (and the name, when none is typed) is the date and time of the Run analysis click
+    name = str(data.get("name") or "").strip()[:120]
     sync_used = {"offset": settings.sync_offset_s, "ego_start": settings.ego_start_s,
                  "ego_end": settings.ego_end_s, "room_start": settings.room_start_s,
                  "room_end": settings.room_end_s}
@@ -549,7 +553,7 @@ def run():
                               "room_end": settings.room2_end_s}
     params = {"settings": settings.to_dict(), "objects": settings.objects, "sync_used": sync_used}
     with manager.staging():
-        record = store.create_run(name, params)
+        record = store.create_run(name, params, created=start_time(data.get("clicked_at")))
         run_id = record["id"]
         try:
             for kind, item in items.items():

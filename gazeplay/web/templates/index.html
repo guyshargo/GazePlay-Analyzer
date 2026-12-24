@@ -81,6 +81,8 @@
             </div>
             <div class="tlwrap" data-v="room2"></div>
           </div>
+          <!-- playback of all videos: shown under the timelines -->
+          <div id="transportBar" class="vtransport" role="group" aria-label="Check the alignment"></div>
         </div>
 
         <div id="syncBar" class="syncbar"></div>
@@ -162,6 +164,8 @@
         </button>
         <label class="run-name"><span>Name <span class="optional">optional</span></span>
           <input id="runName" type="text" maxlength="120" autocomplete="off" placeholder="Enter session name"></label>
+        <button id="clearBtn" class="btn-ghost danger" type="button" disabled
+                title="Remove the videos, gaze data, objects and name from this page">Clear all inputs</button>
         <p id="runHint" class="muted" aria-live="polite">Add the POV video, a room video and the gaze data, and name the objects to start.</p>
       </div>
     </section>

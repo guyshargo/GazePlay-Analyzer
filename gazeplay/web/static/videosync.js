@@ -249,8 +249,7 @@
       el("div", { class: "tl-ticks" }),
       el("div", { class: "tl-read" },
         el("label", {}, el("span", { class: "rl", text: "Start" }), el("input", { class: "tc", "data-pt": "start", spellcheck: "false", "aria-label": `Start time in the ${NAMES[v]}` })),
-        el("label", {}, el("span", { class: "rl", text: "End" }), el("input", { class: "tc", "data-pt": "end", spellcheck: "false", "aria-label": `End time in the ${NAMES[v]}` })),
-        el("span", { class: "tl-now" }, "Position ", el("b", { text: "-" }))));
+        el("label", {}, el("span", { class: "rl", text: "End" }), el("input", { class: "tc", "data-pt": "end", spellcheck: "false", "aria-label": `End time in the ${NAMES[v]}` }))));
     wrap.replaceChildren(tl);
     VS.tls[v] = tl;
 
@@ -327,7 +326,6 @@
     inputs.forEach(i => { i.disabled = !active() || !ready; });
     if (!ready) {
       inputs.forEach(i => { i.value = ""; });
-      $(".tl-now b", tl).textContent = "-";
       return;
     }
     const dur = VS.dur[v] || 1;
@@ -343,7 +341,6 @@
     $$(".tl-mark", tl).forEach(m => { m.tabIndex = active() ? 0 : -1; m.setAttribute("aria-disabled", String(!active())); });
     const t = VS.vids[v].currentTime || 0;
     $(".tl-head", tl).style.left = `${pc(t)}%`;
-    $(".tl-now b", tl).textContent = fmtTC(t);
     for (const inp of inputs) if (document.activeElement !== inp) inp.value = fmtTC(inp.dataset.pt === "start" ? s : e);
   }
 
@@ -625,22 +622,21 @@
   function buildBar() {
     const bar = $("#syncBar");
     const btn = (id, text, cls, title, onclick) => el("button", { id, type: "button", class: cls, title, text, onclick });
+    $("#transportBar").replaceChildren(
+      el("div", { class: "transport" },
+        btn("tpStart", "⏮", "tp", "Go to the start marker (all videos)", () => { pauseAll(); showMarkers("start"); render(); }),
+        btn("tpBack", "◂", "tp", "One frame back", () => { stepFrames(-1); render(); }),
+        btn("tpPlay", "▶ Play both", "tp play", "Play the videos together", () => { playBoth(); render(); }),
+        btn("tpFwd", "▸", "tp", "One frame forward", () => { stepFrames(1); render(); }),
+        btn("tpEnd", "⏭", "tp", "Go to the end marker (all videos)", () => { pauseAll(); showMarkers("end"); render(); })),
+      el("label", { class: "check sep-row" }, el("input", { type: "checkbox", id: "separateChk" }),
+        el("span", { id: "separateText", text: " Move the videos separately" })));
     bar.replaceChildren(
       el("div", { class: "sb-status", id: "sbStatus" }),
-      el("div", { class: "sb-grid" },
-        el("div", { class: "sb-cell" },
-          el("div", { class: "sb-title", text: "Check the alignment" }),
-          el("div", { class: "transport" },
-            btn("tpStart", "⏮", "tp", "Go to the start marker (all videos)", () => { pauseAll(); showMarkers("start"); render(); }),
-            btn("tpBack", "◂", "tp", "One frame back", () => { stepFrames(-1); render(); }),
-            btn("tpPlay", "▶ Play both", "tp play", "Play the videos together", () => { playBoth(); render(); }),
-            btn("tpFwd", "▸", "tp", "One frame forward", () => { stepFrames(1); render(); }),
-            btn("tpEnd", "⏭", "tp", "Go to the end marker (all videos)", () => { pauseAll(); showMarkers("end"); render(); })),
-          el("label", { class: "check sep-row" }, el("input", { type: "checkbox", id: "separateChk" }),
-            el("span", { id: "separateText", text: " Move the videos separately" }))),
-        el("div", { class: "sb-cell sb-confirm" },
-          el("div", { class: "sb-title", text: "Synchronisation settings" }),
-          el("div", { class: "sb-summary", id: "sbSummary" }),
+      el("div", { class: "sb-settings" },
+        el("div", { class: "sb-summary", id: "sbSummary" }),
+        el("div", { class: "sb-foot" },
+          el("div", { id: "sbTotal" }),
           el("div", { class: "confirm-row" },
             btn("confirmSyncBtn", "✓ Confirm synchronisation", "btn-primary", "Lock these settings for the analysis", confirmSync),
             btn("editSyncBtn", "✎ Edit", "btn-secondary", "Unlock the synchronisation to change it", editSync),
@@ -691,12 +687,12 @@
     render();
   }
 
-  function audioSentence(v) {
+  /* What the sound tracks showed for one room video. */
+  function audioNote(v) {
     const a = VS.rooms[v].audio || {};
-    const o = a.offset;
-    const camera = v === "room" ? "the room camera" : "room camera 2";
-    return Math.abs(o) < 0.0005 ? `${v === "room" ? "the videos start" : "room video 2 and the glasses start"} at the same moment`
-      : `${camera} started ${Math.abs(o).toFixed(3)} s ${o > 0 ? "before" : "after"} the glasses`;
+    if (!a.available) return a.message || "No usable sound track.";
+    return Math.abs(a.offset) < 0.0005 ? "Started at the same moment as the glasses"
+      : `Started ${Math.abs(a.offset).toFixed(3)} s ${a.offset > 0 ? "before" : "after"} the glasses`;
   }
 
   function renderStatus() {
@@ -726,23 +722,12 @@
       const rooms = present();
       const failed = rooms.filter(v => !(VS.rooms[v].audio || {}).available);
       const warn = failed.length > 0;
-      const body = el("div", {});
-      if (!two && !failed.length) {
-        const v = rooms[0];
-        body.append(el("b", { text: `Audio sync complete: ${audioSentence(v)}.` }),
-          el("span", { text: " Check it with the markers and Play both, fine-tune if needed, then confirm." }));
-      } else if (!two) {
-        body.append(el("b", { text: "Automatic synchronisation was not possible." }), el("span", { text: VS.rooms[rooms[0]].audio.message || "" }));
-      } else {
-        body.append(el("b", { text: failed.length === 2 ? "Automatic synchronisation was not possible." : "Audio sync complete for the room videos." }));
-        for (const v of rooms) {
-          const a = VS.rooms[v].audio;
-          body.append(el("span", { class: "sb-line" }, el("span", { class: `vtag-inline ${v}`, text: TAGS[v] }), " ",
-            ...(a.available ? [audioSentence(v)] : [a.message || "No usable sound track."])));
-        }
-        body.append(el("span", { class: "sb-line", text: warn ? "Check carefully with the markers and Play both, set any offset by hand if needed, then confirm."
-          : "Check them with the markers and Play both, fine-tune if needed, then confirm." }));
-      }
+      const title = failed.length === rooms.length ? "Automatic synchronisation was not possible."
+        : two ? "Audio sync complete for the room videos." : "Audio sync complete.";
+      const play = two ? "Play all" : "Play both";
+      const hint = warn ? `Check carefully with the markers and ${play}, set any offset by hand if needed, then confirm.`
+        : `Check with the markers and ${play}, fine-tune if needed, then confirm.`;
+      const body = el("div", {}, el("b", { text: title }), el("span", { text: hint }));
       kids.push(el("span", { class: `sb-ico ${warn ? "warn" : "ok"}`, text: warn ? "!" : "✓" }), body);
     }
     st.replaceChildren(...kids);
@@ -763,18 +748,22 @@
     const sep = $("#separateChk");
     sep.checked = VS.separate;
     sep.disabled = !active();
-    const sum = $("#sbSummary");
+    const sum = $("#sbSummary"), total = $("#sbTotal");
     if (ready) {
-      const len = VS.egoEnd - VS.egoStart;
-      const lines = [el("div", {}, "Analysed part: ", el("b", { text: fmtLen(len) })),
-        el("div", { class: "seg-line" }, el("span", { class: "dot ego" }), `POV ${fmtTC(VS.egoStart)} → ${fmtTC(VS.egoEnd)}`)];
+      const row = (v, tag, range, note) => [el("span", { class: `vtag-inline ${v}`, text: tag }),
+        el("span", { class: "sb-range", text: range }), el("span", { class: "sb-note", text: note })];
+      const cells = row("ego", "POV", `${fmtTC(VS.egoStart)} → ${fmtTC(VS.egoEnd)}`, "");
       for (const v of present()) {
-        const label = v === "room" ? "Room" : "Room 2";
-        lines.push(el("div", { class: "seg-line" }, el("span", { class: `dot ${v}` }),
-          viewReady(v) ? `${label} ${fmtTC(VS.egoStart + off(v))} → ${fmtTC(VS.egoEnd + off(v))}` : `${label}: synchronising...`));
+        const synced = viewReady(v);
+        cells.push(...row(v, TAGS[v], synced ? `${fmtTC(VS.egoStart + off(v))} → ${fmtTC(VS.egoEnd + off(v))}` : "Synchronising...",
+          synced && !VS.locked ? audioNote(v) : ""));   // once confirmed, the title gives the offsets used
       }
-      sum.replaceChildren(...lines);
-    } else sum.replaceChildren(el("span", { class: "muted", text: "Available after the automatic synchronisation." }));
+      sum.replaceChildren(...cells);
+      total.replaceChildren("Analysed part: ", el("b", { text: fmtLen(VS.egoEnd - VS.egoStart) }));
+    } else {
+      sum.replaceChildren();
+      total.replaceChildren(el("span", { class: "muted", text: "Available after the automatic synchronisation." }));
+    }
     $("#confirmSyncBtn").hidden = VS.locked;
     $("#confirmSyncBtn").disabled = !active() || status !== "ready" || VS.egoEnd - VS.egoStart < MIN_LEN;
     $("#editSyncBtn").hidden = !VS.locked;

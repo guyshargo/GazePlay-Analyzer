@@ -95,6 +95,24 @@ function fmtStamp(d) {
   const p = n => String(n).padStart(2, "0");
   return `${p(d.getDate())}\\${p(d.getMonth() + 1)}\\${d.getFullYear()}_${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+/* Local time as ISO 8601 with its UTC offset, e.g. 2026-12-24T14:05:09+02:00. */
+function localIso(d) {
+  const p = n => String(n).padStart(2, "0");
+  const off = -d.getTimezoneOffset(), a = Math.abs(off);
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+    + `${off < 0 ? "-" : "+"}${p(Math.floor(a / 60))}:${p(a % 60)}`;
+}
+/* The timestamp in an analysis ID (24-12-2026_14-05) as it is shown in names (24\12\2026_14:05).
+   null for the IDs of earlier versions, which are not shown. */
+function idStamp(id) {
+  const m = /^(\d\d)-(\d\d)-(\d{4})_(\d\d)-(\d\d)(?:_(\d+))?$/.exec(id);
+  return m ? `${m[1]}\\${m[2]}\\${m[3]}_${m[4]}:${m[5]}${m[6] ? ` (${m[6]})` : ""}` : null;
+}
+/* The ID is worth showing only when it says something the name doesn't. */
+function idUnderName(run) {
+  const stamp = idStamp(run.id);
+  return stamp && run.name && run.name !== stamp ? stamp : null;
+}
 function fmtDateTime(iso) {
   if (!iso) return "-";
   const d = new Date(iso);
@@ -118,7 +136,7 @@ function showView(name) {
 
 function route() {
   const h = location.hash || "#/new";
-  // run IDs: date-time IDs (20261208T081530.123456Z) and the older 12-character ones
+  // run IDs: date-time IDs (24-12-2026_14-05) and those of earlier versions
   const m = h.match(/^#\/runs\/([\w.-]+)/);
   if (m) openRun(m[1]);
   else if (h.startsWith("#/library")) { showView("library"); loadLibrary(); }
@@ -138,6 +156,8 @@ async function init() {
   initLibrary();
   VideoSync.init();
   $("#runBtn").addEventListener("click", runAnalysis);
+  $("#clearBtn").addEventListener("click", clearInputs);
+  $("#runName").addEventListener("input", updateRunButton);
   initStartDialog();
   $("#cancelBtn").addEventListener("click", cancelRun);
   $("#openFolder").addEventListener("click", openFolder);
@@ -266,6 +286,7 @@ function autoAssign(files) {
     const kind = ["ego", ...ROOM_SLOTS, "gaze"].find(free) || "gaze";
     state.errors[kind] = `"${unknown[0].name}" is not a video or gaze data file.`;
     renderZone(kind);
+    updateRunButton();
   }
 }
 
@@ -274,6 +295,7 @@ function uploadFile(kind, file) {
   if (!ok) {
     state.errors[kind] = `"${file.name}" doesn't look like a ${kind === "gaze" ? "gaze data file (gazedata.gz, .tsv, .csv, .xlsx)" : "video file"}.`;
     renderZone(kind);
+    updateRunButton();
     return;
   }
   if (state.files[kind]) removeFile(kind, false);
@@ -373,7 +395,36 @@ function missingInputs() {
   return missing;
 }
 
+/* Anything on the New analysis page that "Clear all inputs" would remove. */
+function hasInputs() {
+  return Object.values(state.files).some(Boolean) || Object.keys(state.uploading).length > 0
+    || Object.values(state.errors).some(Boolean) || hasObjects() || !!$("#runName").value.trim();
+}
+
+/* Empty the New analysis page for the next session. Analyses already started keep their own copies
+   of the files. The advanced settings are left as they are. */
+async function clearInputs() {
+  const confirmed = await ask({
+    title: "Clear all inputs?",
+    message: ["This removes the videos and their synchronisation, the gaze data, the objects and the name from this page.",
+      "Analyses you already started are not affected."],
+    okText: "Clear all", danger: true, onOk: async () => true,
+  });
+  if (!confirmed) return;
+  for (const kind of Object.keys(state.files)) {
+    if (state.uploading[kind]) state.uploading[kind].xhr.abort();
+    state.errors[kind] = null;
+    removeFile(kind);
+  }
+  state.objects = [];
+  $("#objectsInput").value = "";
+  $("#runName").value = "";
+  renderChips();
+  saveObjects();          // also refreshes the buttons
+}
+
 function updateRunButton() {
+  $("#clearBtn").disabled = state.starting || !hasInputs();
   const missing = missingInputs();
   const busy = Object.keys(state.uploading).length > 0;
   const synced = window.VideoSync && VideoSync.isConfirmed();
@@ -396,13 +447,13 @@ function saveMyRuns(m) { sessionStorage.setItem(MINE_KEY, JSON.stringify(m)); }
 
 async function runAnalysis() {
   if (state.starting) return;
-  const clickedAt = new Date();          // the default name is the moment Run analysis was clicked
+  const clickedAt = new Date();          // the ID and default name are the moment Run analysis was clicked
   commitObjects();
   if (!state.objects.length) { updateRunButton(); return; }
   const body = {
     ego: state.files.ego.id, gaze: state.files.gaze.id,
     objects: state.objects.join(", "), advanced: collectAdvanced(),
-    sync: VideoSync.getConfirmed(), name: $("#runName").value.trim() || fmtStamp(clickedAt),
+    sync: VideoSync.getConfirmed(), name: $("#runName").value.trim(), clicked_at: localIso(clickedAt),
   };
   for (const k of ROOM_SLOTS) if (state.files[k]) body[k] = state.files[k].id;
   state.starting = true;
@@ -463,7 +514,7 @@ function showStartDialog(run, error = null) {
         ? `It waits for a free slot${pos ? ` (number ${pos} in the queue)` : ""} and then runs in the background.`
         : "It runs in the background." }),
       el("p", { text: "You can start another analysis now (replace the files on this page), or follow this one. Closing this window does not stop the analysis." }),
-      el("p", { class: "sd-id" }, "Analysis ID ", el("code", { text: run.id })));
+      ...(idUnderName(run) ? [el("p", { class: "sd-id" }, "Analysis ID ", el("code", { text: idUnderName(run) }))] : []));
     follow.href = `#/runs/${run.id}`;
   } else {
     $("#startDialogTitle").textContent = "The analysis could not be started";
@@ -608,7 +659,7 @@ function renderLibrary(d) {
     const tr = el("tr", { "data-id": r.id, class: L.selected.has(r.id) ? "selected" : "" },
       el("td", { class: "sel" }, box),
       el("td", {}, el("a", { class: "run-link", href: `#/runs/${r.id}`, text: r.display_name }),
-        r.name ? el("div", { class: "sub-id", text: r.id }) : null),
+        idUnderName(r) ? el("div", { class: "sub-id", text: idUnderName(r) }) : null),
       el("td", { class: "nowrap", text: fmtDateTime(r.created_at) }),
       statusCell,
       el("td", { class: "inputs-cell", text: [inputs.pov_video, inputs.room_video, inputs.room2_video, inputs.gaze_data].filter(Boolean).join(" · ") }),
@@ -731,6 +782,7 @@ async function deleteRuns(runs, beforeDelete = null) {
   const mine = myRuns();
   for (const id of result.deleted) { delete mine[id]; state.active.ids.delete(id); state.lib.selected.delete(id); }
   saveMyRuns(mine);
+  if (result.deleted.includes(state.run.id)) state.run = { id: null, data: null, timer: null, filesSig: "", resultFor: null, token: 0 };
   const notes = [...result.skipped.map(s => `${(runs.find(r => r.id === s.id) || {}).display_name || s.id}: ${s.error}`),
     ...result.warnings];
   if (notes.length) {
@@ -962,13 +1014,6 @@ function showResults(r) {
       el("ul", {}, ...r.warnings.map(x => el("li", { text: x })))));
   }
   const views = r.views || [];
-  if (views.length > 1) {      // two room cameras, combined at every time point
-    const a = r.view_agreement || {};
-    w.append(el("div", { class: "callout info" }, el("b", { text: "Two room cameras combined" }),
-      el("span", { text: `Hands visible: room video ${pct(a.room_hands_seen_pct)}, room video 2 ${pct(a.room2_hands_seen_pct)} of the time. `
-        + `Object in hand seen by both cameras ${pct(a.play_both_pct)} of the play time, by room video only ${pct(a.play_only_room_pct)}, `
-        + `by room video 2 only ${pct(a.play_only_room2_pct)}. Each camera's own labels and every detection, with its camera and time, are in the Excel report.` })));
-  }
   $("#reviewHelp").textContent = views.length > 1
     ? "Room cameras 1 and 2 (left) and eye-tracking camera (right) with the detected objects, hands and gaze point."
     : "Room camera (left) and eye-tracking camera (right) with the detected objects, hands and gaze point.";

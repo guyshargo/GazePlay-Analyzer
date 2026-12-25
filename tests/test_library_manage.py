@@ -46,9 +46,12 @@ def make_run(store: RunStore, name: str, status: str = "completed") -> str:
 
 
 def test_default_name_format():
-    from gazeplay.web.server import default_run_name
-    assert default_run_name(datetime(2026, 12, 15, 9, 5, 41)) == "15\\12\\2026_09:05"
-    assert default_run_name(datetime(2027, 1, 2, 23, 59)) == "02\\01\\2027_23:59"
+    from gazeplay.runs import run_id_for, run_name_for
+    from gazeplay.web.server import start_time
+    when = start_time("2026-12-15T09:05:41+02:00")
+    assert run_name_for(run_id_for(when)) == "15\\12\\2026_09:05"
+    assert run_name_for("02-01-2027_23-59_2") == "02\\01\\2027_23:59 (2)"
+    assert start_time(None) is None and start_time("soon") is None and start_time("2026-12-15T09:05:41") is None
 
 
 def test_rename(client):

@@ -24,7 +24,8 @@ const ROOM_SLOTS = ["room", "room2"];     // at least one room video is needed; 
 const STATUS_TEXT = { queued: "Queued", running: "Running", completed: "Completed", failed: "Failed" };
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
   "October", "November", "December"];
-const MINE_KEY = "gp.myRuns";   // runs started from this browser tab: their Excel report downloads when done
+const MINE_KEY = "gp.myRuns";   // runs started from this browser tab: they are announced when done
+const NOTICE_KEY = "gp.notices"; // announcements not closed yet (kept across page reloads)
 
 const state = {
   config: null,
@@ -159,6 +160,7 @@ async function init() {
   $("#clearBtn").addEventListener("click", clearInputs);
   $("#runName").addEventListener("input", updateRunButton);
   initStartDialog();
+  renderNotices();
   $("#cancelBtn").addEventListener("click", cancelRun);
   $("#openFolder").addEventListener("click", openFolder);
   $("#renameBtn").addEventListener("click", () => { if (state.run.data) renameRun(state.run.data).then(ok => { if (ok) loadRun(); }); });
@@ -168,8 +170,15 @@ async function init() {
     state.zoom = Number(b.dataset.zoom);
     renderTimeline();
   }));
+  // redraw when the space for the timeline changes: window resized, or its page shown again
   let rt;
-  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => state.result && !$("#resultsBlock").hidden && renderTimeline(), 150); });
+  new ResizeObserver(() => {
+    clearTimeout(rt);
+    rt = setTimeout(() => {
+      const w = $("#tlScroll").clientWidth;
+      if (w && state.result && !(state.tl && state.tl.viewW === w)) renderTimeline();
+    }, 150);
+  }).observe($("#tlScroll"));
   window.addEventListener("hashchange", route);
   route();
   pollActive();
@@ -473,7 +482,7 @@ async function runAnalysis() {
   }
   state.starting = false;
   const mine = myRuns();
-  mine[data.run_id] = { downloaded: false };
+  mine[data.run_id] = { notified: false };
   saveMyRuns(mine);
   state.active.ids.add(data.run_id);
   $("#runName").value = "";
@@ -526,8 +535,8 @@ function showStartDialog(run, error = null) {
   (ok ? follow : $("#startDialogClose")).focus();
 }
 
-/* Keeps the Library badge current, refreshes what is on screen, and downloads the Excel report of
-   runs started from this tab once they complete (as the app always did). */
+/* Keeps the Library badge current, refreshes what is on screen, and announces runs started from
+   this tab once they finish. The Excel report is not downloaded: it is already in the run's folder. */
 async function pollActive() {
   clearTimeout(state.active.timer);
   let d = null;
@@ -541,26 +550,52 @@ async function pollActive() {
     badge.textContent = d.total ? `${d.total} active` : "";
     if (finished.length) {
       if (state.view === "library") loadLibrary();
-      const mine = myRuns();
-      for (const id of finished) {
-        if (state.view === "run" && state.run.id === id) loadRun();
-        if (mine[id] && !mine[id].downloaded) {
-          mine[id].downloaded = true;
-          saveMyRuns(mine);
-          getJSON(`/api/runs/${id}`).then(r => {
-            const x = (r.files || []).find(f => f.kind === "excel");
-            if (r.status === "completed" && x) {
-              const a = el("a", { href: x.url, download: x.name });
-              document.body.append(a);
-              a.click();
-              a.remove();
-            }
-          }).catch(() => {});
-        }
-      }
+      if (state.view === "run" && finished.includes(state.run.id)) loadRun();
+    }
+    // checked against the stored list, so a run that ends while the page reloads is still announced
+    for (const [id, m] of Object.entries(myRuns())) {
+      if (!m.notified && !now.has(id)) announceRun(id);
     }
   }
   state.active.timer = setTimeout(pollActive, state.active.ids.size ? 2500 : 6000);
+}
+
+/* ------------------------------------------------------------------ finished-run notifications
+   Stacked in the bottom right corner. No timer: each one stays until its × is clicked. */
+async function announceRun(id) {
+  let r;
+  try { r = await getJSON(`/api/runs/${id}`); } catch { return; }   // try again on the next poll
+  if (r.status !== "completed" && r.status !== "failed") return;
+  const mine = myRuns();
+  if (!mine[id] || mine[id].notified) return;                       // already announced or deleted
+  mine[id].notified = true;
+  saveMyRuns(mine);
+  if (/cancelled by the user/i.test(r.error || "")) return;
+  saveNotices([...notices(), { id, name: r.display_name || id, ok: r.status === "completed" }]);
+  renderNotices();
+  const box = $("#notices");
+  box.scrollTop = box.scrollHeight;
+}
+
+function notices() {
+  try { return JSON.parse(sessionStorage.getItem(NOTICE_KEY) || "[]"); } catch { return []; }
+}
+function saveNotices(list) { sessionStorage.setItem(NOTICE_KEY, JSON.stringify(list)); }
+function dismissNotices(ids) {
+  saveNotices(notices().filter(n => !ids.includes(n.id)));
+  renderNotices();
+}
+
+function renderNotices() {
+  $("#notices").replaceChildren(...notices().map(n =>
+    el("div", { class: "notice" },
+      el("span", { class: `sb-ico ${n.ok ? "ok" : "err"}`, "aria-hidden": "true", text: n.ok ? "✓" : "!" }),
+      el("div", { class: "notice-text" },
+        el("strong", { text: n.ok ? "Analysis finished" : "Analysis failed" }),
+        el("span", { text: n.name }),
+        el("a", { href: `#/runs/${n.id}`, text: n.ok ? "View results" : "See why" })),
+      el("button", { type: "button", class: "notice-x", "aria-label": `Close notification for ${n.name}`,
+        title: "Close", text: "×", onclick: () => dismissNotices([n.id]) }))));
 }
 
 /* ------------------------------------------------------------------ library */
@@ -782,6 +817,7 @@ async function deleteRuns(runs, beforeDelete = null) {
   const mine = myRuns();
   for (const id of result.deleted) { delete mine[id]; state.active.ids.delete(id); state.lib.selected.delete(id); }
   saveMyRuns(mine);
+  dismissNotices(result.deleted);
   if (result.deleted.includes(state.run.id)) state.run = { id: null, data: null, timer: null, filesSig: "", resultFor: null, token: 0 };
   const notes = [...result.skipped.map(s => `${(runs.find(r => r.id === s.id) || {}).display_name || s.id}: ${s.error}`),
     ...result.warnings];
@@ -1082,7 +1118,9 @@ function renderTimeline() {
   if (!r) return;
   const scroll = $("#tlScroll");
   const svg = $("#timelineSvg");
-  const W = Math.max(300, scroll.clientWidth) * state.zoom;
+  const viewW = scroll.clientWidth;
+  if (!viewW) { state.tl = null; return; }   // hidden: drawn when it is shown
+  const W = Math.max(300, viewW) * state.zoom;
   const H = TL.top + 3 * (TL.laneH + TL.gap) + TL.axisH;
   svg.setAttribute("width", W);
   svg.setAttribute("height", H);
@@ -1090,7 +1128,7 @@ function renderTimeline() {
   svg.replaceChildren();
   const t0 = r.t_start, t1 = r.t_end;
   const x = t => 1 + (t - t0) / (t1 - t0) * (W - 2);
-  state.tl = { W, x, t0, t1 };
+  state.tl = { W, x, t0, t1, viewW };
 
   const defs = svgEl("defs");
   const pat = svgEl("pattern", { id: "hatch", width: 5, height: 5, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });

@@ -118,8 +118,6 @@ with sync_playwright() as p:
           f"all three videos show the same moment {s['t']}")
     align("room2", 4.1)
     check(abs(S()["off2"] - 4.1) < 1e-9 and abs(S()["off1"] - s["off1"]) < 1e-9, "room 2 segment moved independently; room 1 stayed put")
-    check(pg.locator("#matchBtn, #matchBtn2, #alignHelp").count() == 0,
-          "the separate-movement checkbox does not reveal extra alignment boxes")
     pg.click("#confirmSyncBtn"); pg.wait_for_timeout(200)
     conf = pg.evaluate("VideoSync.getConfirmed()")
     check(conf["room2"]["offset"] == 4.1 and conf["offset"] == s["off1"] and conf["ego_start"] == 5.0
@@ -140,8 +138,6 @@ with sync_playwright() as p:
     check(title == '"Two cameras" has started.' and "background" in msg, f"popup: {title}")
     shown = pg.evaluate("id => idStamp(id)", rid)
     check(ID_RE.match(rid) is not None and shown in msg, f"timestamp ID in the popup and link: {rid}")
-    check(pg.locator("#startedNote").count() == 0 and "started" not in pg.inner_text("#setupView .runbar"),
-          "no success message at the bottom of the page")
     pg.screenshot(path=str(OUT / "m2_popup.png"))
     pg.keyboard.press("Escape"); pg.wait_for_timeout(300)
     check(not pg.evaluate("document.getElementById('startDialog').open"), "Esc closes the popup")

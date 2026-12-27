@@ -158,14 +158,6 @@ class UltralyticsBackend:
         self.log(f"Loaded trained object model {path.name}: {', '.join(names[i] for i in sorted(names))}")
         return model
 
-    def trained_classes(self) -> list[str]:
-        """Object names the trained model knows (empty when there is no trained model)."""
-        m = self._trained_model()
-        if m is None:
-            return []
-        names = m.names if isinstance(m.names, dict) else dict(enumerate(m.names))
-        return [names[i] for i in sorted(names)]
-
     def _load(self, cls, name, kind):
         with in_models_dir():
             try:

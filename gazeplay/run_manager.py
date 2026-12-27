@@ -128,15 +128,6 @@ class RunManager:
         with self._lock:
             return len(self._active)
 
-    def wait_idle(self, timeout: float = 600) -> bool:
-        """For tests and scripts: wait until nothing is queued or running."""
-        end = time.time() + timeout
-        while time.time() < end:
-            if not self.active_count() and not self.store.queued_ids():
-                return True
-            time.sleep(0.2)
-        return False
-
     # -- scheduling -------------------------------------------------------------------
     def _dispatch_loop(self):
         while True:

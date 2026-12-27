@@ -17,11 +17,9 @@ class GazeSample:
     label: str
     gaze: tuple | None = None          # (x, y) in frame pixels
     movement: str | None = None
-    distance_px: float | None = None   # 0 = inside the object outline
     objects: list = field(default_factory=list)
     crop: tuple | None = None          # retained for compatibility; POV detection no longer crops
     hit: Detection | None = None
-    detected: bool = False             # True: the object detector ran on this frame (a keyframe)
 
 
 def pick_gazed_object(pt, dets: list[Detection], tol_px: float):
@@ -49,21 +47,6 @@ def in_view(gaze, w: int, h: int) -> bool:
     return -0.03 * w <= gx <= 1.03 * w and -0.03 * h <= gy <= 1.03 * h
 
 
-def searched_area_contains(crop, gaze, w: int, h: int, margin: float) -> bool:
-    """Is the gaze point still well inside the area the last detection searched? `margin` applies
-    only to crop edges inside the picture (an edge on the frame border has nothing beyond it)."""
-    if crop is None:
-        x1, y1, x2, y2 = 0.0, 0.0, float(w), float(h)
-    else:
-        x1, y1, x2, y2 = (float(v) for v in crop)
-    gx, gy = gaze[0], gaze[1]
-    lo_x = x1 + (margin if x1 > 2 else 0.0)
-    hi_x = x2 - (margin if x2 < w - 2 else 0.0)
-    lo_y = y1 + (margin if y1 > 2 else 0.0)
-    hi_y = y2 - (margin if y2 < h - 2 else 0.0)
-    return lo_x <= gx <= hi_x and lo_y <= gy <= hi_y
-
-
 class GazeAnalyzer:
     def __init__(self, backend, settings):
         self.backend = backend
@@ -78,24 +61,24 @@ class GazeAnalyzer:
             dets = [d for d in dets if d.label != PERSON_LABEL]
         return dets, None
 
-    def label(self, t: float, gaze, dets: list[Detection], crop, w: int, detected: bool) -> GazeSample:
+    def label(self, t: float, gaze, dets: list[Detection], crop, w: int) -> GazeSample:
         """Which of `dets` the gaze point is on (no model call)."""
         gx, gy, movement = gaze
         tol = self.s.gaze_tolerance * w
-        hit, dist = pick_gazed_object((gx, gy), dets, tol)
+        hit, _ = pick_gazed_object((gx, gy), dets, tol)
         if hit is None:
-            return GazeSample(t, NO_OBJECT, (gx, gy), movement, None, dets, crop, detected=detected)
-        return GazeSample(t, hit.label, (gx, gy), movement, dist, dets, crop, hit, detected)
+            return GazeSample(t, NO_OBJECT, (gx, gy), movement, dets, crop)
+        return GazeSample(t, hit.label, (gx, gy), movement, dets, crop, hit)
 
     def process(self, frame: np.ndarray, t: float, gaze) -> GazeSample:
-        """Detect and label in one step (every time point is a keyframe)."""
+        """Detect and label in one step for one time point."""
         if gaze is None:
             return GazeSample(t, NO_GAZE)
         h, w = frame.shape[:2]
         if not in_view(gaze, w, h):
             return GazeSample(t, OUTSIDE_VIEW, (gaze[0], gaze[1]), gaze[2])  # not visible in the scene camera
         dets, crop = self.detect(frame, gaze)
-        return self.label(t, gaze, dets, crop, w, detected=True)
+        return self.label(t, gaze, dets, crop, w)
 
 
 def draw_gaze(frame: np.ndarray, s: GazeSample, color_of) -> np.ndarray:

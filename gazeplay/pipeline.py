@@ -10,17 +10,15 @@ from pathlib import Path
 
 import numpy as np
 
-from dataclasses import replace
 
-from .config import NO_GAZE, OUTSIDE_VIEW, PERSON_LABEL, Settings
+from .config import NO_GAZE, PERSON_LABEL, Settings
 from . import multiview
-from .gaze_analysis import GazeAnalyzer, GazeSample, draw_gaze, in_view, searched_area_contains
+from .gaze_analysis import GazeAnalyzer, GazeSample, draw_gaze
 from .gaze_data import load_gaze
-from .keyframes import KeyframeSelector
 from .multiview import View
 from .report import summary_rows, write_excel, write_json
 from .review_video import FrameStore, compose
-from .room_analysis import CHILD_NOT_VISIBLE, RoomAnalyzer, RoomSample, change_region, draw_room
+from .room_analysis import CHILD_NOT_VISIBLE, RoomAnalyzer, RoomSample, draw_room
 from .sync import resolve_room2_sync, resolve_sync
 from .timeline import (COL_GAZE, COL_INTER, COL_MATCH, COL_T, build_timeline, color_palette,
                        hex_to_bgr, per_object_stats, play_bouts, play_sections, segments,
@@ -224,8 +222,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
                 f"(offset {offset:+.2f} s). Check the files or set the offset manually.")
         times = list(np.round(np.arange(start, end - 1e-6, dt), 4))
         n = len(times)
-        prog.log(f"Analysing {end - start:.1f} s at {s.sample_rate:g} samples/s ({n} time points); "
-                 + ("detection at keyframes only." if s.keyframes else "detection at every time point."))
+        prog.log(f"Analysing {end - start:.1f} s at {s.sample_rate:g} samples/s ({n} time points).")
         for v in views[1:]:
             v_start, v_end = max(start, -v.offset_s), min(end, v.info.duration - v.offset_s)
             prog.log(f"{v.name}: offset {v.offset_s:+.3f} s, covers {_clock(v_start)}-{_clock(v_end)} of the "
@@ -268,7 +265,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         timing["objects"] = time.time() - t_stage
 
         # 4 ---------------------------------------------------------------- room video(s)
-        # Each room camera is analysed on its own (own frames, child tracks and keyframes), at the
+        # Each room camera is analysed on its own (own frames and child tracks), at the
         # same time points: time point t is looked up at t + that video's own offset (by timestamp).
         prog.start("room")
         t_stage = time.time()
@@ -276,35 +273,22 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         for vi, view in enumerate(views):
             backend.reset_tracking()                  # fresh person tracks for every camera
             room_an = RoomAnalyzer(backend, s)
-            room_kf = KeyframeSelector(s, "room" if vi == 0 else view.key, s.keyframe_min_gap_room_s)
             room_reader = SampledReader(view.path, view.info)
             room_store = FrameStore(tmp / f"{view.key}.avi", s.sample_rate, view.info.width, view.info.height,
                                     view.title) if s.make_review_video else None
             room_samples: list[RoomSample] = []
-            held: RoomSample | None = None          # result of the last keyframe of this camera
             for k, t in enumerate(times):
                 tr = t + view.offset_s                # this room video's own timestamp of the time point
                 fr = room_reader.read_at(tr)
                 if fr is None:
-                    smp = RoomSample(tr, CHILD_NOT_VISIBLE, detected=False, has_frame=False)
+                    smp = RoomSample(tr, CHILD_NOT_VISIBLE, has_frame=False)
                 else:
-                    t_frame = room_reader.last_ts     # the frame's own timestamp (source of truth)
-                    thumb = room_kf.thumb(fr)
-                    roi = change_region(held, fr.shape[1], fr.shape[0])
-                    reason = room_kf.reason(t, thumb, roi)
-                    if reason:
-                        smp = room_an.process(fr, tr)
-                        smp.t_frame = smp.t_detected = t_frame
-                        room_kf.mark(t, thumb, reason)
-                        held = smp
-                    else:                             # nothing changed: keep the last result
-                        smp = replace(held, t_room=tr, detected=False, t_frame=t_frame)
-                        room_kf.mark_reused()
+                    smp = room_an.process(fr, tr)
+                    smp.t_frame = smp.t_detected = room_reader.last_ts   # the frame's own timestamp
                 room_samples.append(smp)
                 if room_store:
                     room_store.add(None if fr is None else draw_room(fr, smp, color_bgr),
-                                   f"{view.lower} not started" if tr < 0 else f"{view.lower} ended",
-                                   detected=smp.detected if fr is not None else None)
+                                   f"{view.lower} not started" if tr < 0 else f"{view.lower} ended")
                 done = vi * n + k + 1
                 rate = (time.time() - t_stage) / done
                 eta = rate * (total_points - done)
@@ -312,7 +296,7 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
             room_reader.close()
             if room_store:
                 room_store.close()
-            view.samples, view.analyzer, view.keyframes, view.store = room_samples, room_an, room_kf, room_store
+            view.samples, view.analyzer, view.store = room_samples, room_an, room_store
         room_samples = views[0].samples
         timing["room"] = time.time() - t_stage
 
@@ -320,48 +304,21 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         prog.start("gaze")
         t_stage = time.time()
         gaze_an = GazeAnalyzer(backend, s)
-        gaze_kf = KeyframeSelector(s, "eye-tracking", s.keyframe_min_gap_gaze_s)
         ego_reader = SampledReader(ego_video, ego_info)
         ego_store = FrameStore(tmp / "ego.avi", s.sample_rate, ego_info.width, ego_info.height,
                                "Eye-tracking camera") if s.make_review_video else None
         gaze_samples: list[GazeSample] = []
-        held_dets, held_crop = None, None       # detections of the last eye-tracking keyframe
         for k, t in enumerate(times):
             g = gaze.at(t, s.gaze_window_s)
             need = g is not None or ego_store is not None
             fr = ego_reader.read_at(t, need_frame=need)
             if g is None or fr is None:
                 smp = GazeSample(t, NO_GAZE, None if g is None else (g[0], g[1]), None if g is None else g[2])
-            elif not in_view(g, fr.shape[1], fr.shape[0]):
-                smp = GazeSample(t, OUTSIDE_VIEW, (g[0], g[1]), g[2])  # not visible in the scene camera
             else:
-                h, w = fr.shape[:2]
-                thumb = gaze_kf.thumb(fr)
-                reason = "first detection" if held_dets is None and s.keyframes else None
-                dx = dy = 0.0
-                crop_now = None
-                if reason is None and s.keyframes:
-                    dx, dy = gaze_kf.shift(thumb)       # head movement since the last keyframe
-                    crop_now = None if held_crop is None else (held_crop[0] + dx, held_crop[1] + dy,
-                                                               held_crop[2] + dx, held_crop[3] + dy)
-                    side = (min(w, h) if crop_now is None else min(crop_now[2] - crop_now[0], crop_now[3] - crop_now[1]))
-                    margin = max(s.gaze_tolerance * w, 0.15 * side)
-                    if not gaze_kf.too_soon(t) and not searched_area_contains(crop_now, g, w, h, margin):
-                        reason = "gaze moved"
-                if reason is None:
-                    reason = gaze_kf.reason(t, thumb, crop_now, (dx, dy))
-                if reason:
-                    held_dets, held_crop = gaze_an.detect(fr, g)
-                    gaze_kf.mark(t, thumb, reason)
-                    smp = gaze_an.label(t, g, held_dets, held_crop, w, detected=True)
-                else:                                   # same picture: re-check the gaze point only
-                    dets = [d.shifted(dx, dy) for d in held_dets]
-                    smp = gaze_an.label(t, g, dets, crop_now, w, detected=False)
-                    gaze_kf.mark_reused()
+                smp = gaze_an.process(fr, t, g)
             gaze_samples.append(smp)
             if ego_store:
-                ego_store.add(None if fr is None else draw_gaze(fr, smp, color_bgr), "video ended",
-                              detected=smp.detected if fr is not None and smp.label not in (NO_GAZE, OUTSIDE_VIEW) else None)
+                ego_store.add(None if fr is None else draw_gaze(fr, smp, color_bgr), "video ended")
             el = time.time() - t_stage
             rate = el / (k + 1)
             prog.update((k + 1) / n, f"Eye-tracking video: {k + 1}/{n} time points",
@@ -416,18 +373,12 @@ def run_analysis(ego_video: str, room_video: str, gaze_file: str, out_dir: str |
         base = _safe_stem(Path(ego_video).stem) or "session"
         files = {}
         detection = {
-            "keyframes_enabled": bool(s.keyframes),
             "time_points": n,
-            "room": {"pose_calls": views[0].analyzer.pose_calls, "object_calls": views[0].analyzer.object_calls,
-                     **views[0].keyframes.describe()},
-            "gaze": {"object_calls": gaze_an.object_calls, **gaze_kf.describe()},
-            "rule": {"min_gap_room_s": s.keyframe_min_gap_room_s, "min_gap_gaze_s": s.keyframe_min_gap_gaze_s,
-                     "max_gap_s": s.keyframe_max_gap_s, "pixel_threshold": s.keyframe_pixel_threshold,
-                     "min_change": s.keyframe_min_change},
+            "room": {"pose_calls": views[0].analyzer.pose_calls, "object_calls": views[0].analyzer.object_calls},
+            "gaze": {"object_calls": gaze_an.object_calls},
         }
         for v in views[1:]:
-            detection[v.key] = {"pose_calls": v.analyzer.pose_calls, "object_calls": v.analyzer.object_calls,
-                                **v.keyframes.describe()}
+            detection[v.key] = {"pose_calls": v.analyzer.pose_calls, "object_calls": v.analyzer.object_calls}
         detection["model_calls"] = (sum(detection[v.key]["pose_calls"] + detection[v.key]["object_calls"]
                                         for v in views) + detection["gaze"]["object_calls"])
         room_calls = "; ".join(f"{v.lower if multi else 'room'}: {v.analyzer.pose_calls} person + "
@@ -528,27 +479,16 @@ def _clock(t: float) -> str:
 def _detection_rows(d: dict | None) -> list[tuple[str, str]]:
     if not d:
         return []
-    room, gz, rule = d["room"], d["gaze"], d["rule"]
+    room, gz = d["room"], d["gaze"]
     room2 = d.get("room2")
-    if d["keyframes_enabled"]:
-        how = (f"Keyframes: the detectors run when the watched area changed (pixels covering at least "
-               f"{100 * rule['min_change']:.2g}% of the picture changed by more than "
-               f"{rule['pixel_threshold']:g} grey levels), when the gaze left the area last searched, "
-               f"and at least every {rule['max_gap_s']:g} s; never more often than every "
-               f"{rule['min_gap_room_s']:g} s (room video) and {rule['min_gap_gaze_s']:g} s (eye-tracking video)")
-    else:
-        how = "At every time point (keyframes switched off)"
     return [
-        ("When the detectors run", how),
+        ("When the detectors run", "At every time point"),
         ("Time points analysed", f"{d['time_points']}"),
-        ("Room video", f"{room['keyframes']} keyframes; {room['pose_calls']} person/pose + "
-                       f"{room['object_calls']} object detector calls"),
+        ("Room video", f"{room['pose_calls']} person/pose + {room['object_calls']} object detector calls"),
     ] + ([
-        ("Room video 2", f"{room2['keyframes']} keyframes; {room2['pose_calls']} person/pose + "
-                         f"{room2['object_calls']} object detector calls"),
+        ("Room video 2", f"{room2['pose_calls']} person/pose + {room2['object_calls']} object detector calls"),
     ] if room2 else []) + [
-        ("Eye-tracking video", f"{gz['keyframes']} keyframes; {gz['object_calls']} object detector calls "
-                               f"(gaze labels at reused time points are re-checked against the last outlines)"),
+        ("Eye-tracking video", f"{gz['object_calls']} object detector calls"),
         ("Detector calls in total", f"{d['model_calls']}"),
     ]
 

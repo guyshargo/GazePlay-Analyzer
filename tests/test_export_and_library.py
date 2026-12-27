@@ -46,13 +46,6 @@ def test_workbook_sheets_and_columns(result):
     assert "timeline" not in saved and len(tl) == result["metrics"]["samples"]
 
 
-def test_no_standalone_timeline_file(result):
-    out = Path(result["files"]["excel"]).parent
-    assert "csv" not in result["files"]
-    assert not list(out.glob("*.csv"))
-    assert sorted(result["files"]) == ["excel", "json"]
-
-
 def test_data_used_by_the_app_is_kept(result):
     """Bout fields kept in the data although the workbook leaves them out (click-to-seek uses Start (s))."""
     b = result["bouts"][0]

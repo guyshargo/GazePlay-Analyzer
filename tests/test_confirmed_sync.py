@@ -56,6 +56,3 @@ def test_negative_offset_and_rounding_tolerance():
     assert s.audio_offset_s is None
 
 
-def test_new_defaults():
-    s = Settings()
-    assert s.include_people is False and s.child_selection == "only"

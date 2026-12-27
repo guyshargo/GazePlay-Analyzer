@@ -28,7 +28,6 @@ class RoomSample:
     objects: list = field(default_factory=list)
     crop: tuple | None = None
     contacts: list = field(default_factory=list)   # (label, normalised distance)
-    detected: bool = True                          # False: result carried over from the last keyframe
     # Provenance (used when several room cameras are combined, see multiview.py)
     has_frame: bool = True                         # False: this video has no frame at this moment
     t_frame: float | None = None                   # timestamp of the frame looked at (its own clock)
@@ -138,16 +137,6 @@ def detection_crop(child: Person, hands, w: int, h: int, min_side: int = 320):
     if (cx2 - cx1) * (cy2 - cy1) > 0.7 * w * h:
         return None  # nearly the whole frame anyway
     return cx1, cy1, cx2, cy2
-
-
-def change_region(sample: RoomSample | None, w: int, h: int):
-    """Where to look for picture changes after a room keyframe: the detection area around the child,
-    or the whole frame (None) when no child was found (a child entering anywhere must count)."""
-    if sample is None or sample.child is None:
-        return None
-    if sample.crop is not None:
-        return sample.crop
-    return detection_crop(sample.child, [], w, h)   # hands hidden: the child's surroundings
 
 
 class RoomAnalyzer:

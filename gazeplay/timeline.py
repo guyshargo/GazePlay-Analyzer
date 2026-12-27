@@ -71,7 +71,7 @@ def build_timeline(times, room_samples, gaze_samples, offset_s: float, settings)
     gaze = mode_filter(raw_gaze, w_gaze)
     rows = []
     for i, t in enumerate(times):
-        rs, gs = room_samples[i], gaze_samples[i]
+        gs = gaze_samples[i]
         rows.append({
             COL_TS: fmt_ts(t),
             COL_INTER: inter[i],

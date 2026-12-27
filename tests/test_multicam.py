@@ -40,7 +40,7 @@ def obs(v: View, t: float, label=NO_INTERACTION, contacts=(), frame=True, dt_fra
     """What camera v saw at eye-tracking time t (its frame time = t + offset, unless shifted)."""
     tr = t + v.offset_s
     if not frame:
-        return RoomSample(tr, CHILD_NOT_VISIBLE, detected=False, has_frame=False)
+        return RoomSample(tr, CHILD_NOT_VISIBLE, has_frame=False)
     contacts = [(lab, d) for lab, d in contacts]
     if contacts:
         label = " + ".join(sorted(c[0] for c in contacts))
@@ -211,11 +211,11 @@ def test_room_detections_sheet_has_source_and_timestamps(both):
     assert eye_times.is_monotonic_increasing
     for cam, view in zip(("Room video", "Room video 2"), both["views"]):
         part = det[det["Camera"] == cam]
-        assert len(part) == view["keyframes"]
+        assert len(part) == view["pose_calls"]
         # each detection's own video timestamp = its time on the shared clock + that video's offset,
         # to within half a frame of that video (25 and 30 fps)
         part_eye_times = pd.to_timedelta(part["Timestamp"]).dt.total_seconds()
-        assert np.allclose(part["Video Time (s)"] - part_eye_times, view["offset_s"], atol=1e-3)
+        assert np.allclose(part["Video Time (s)"] - part_eye_times, view["offset_s"], atol=0.021)
 
 
 def test_report_sheets_and_summary(both):

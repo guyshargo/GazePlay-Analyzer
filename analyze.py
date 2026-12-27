@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gazeplay.config import RESULTS_DIR, Settings, parse_object_list  # noqa: E402
 from gazeplay.pipeline import STAGES, run_analysis  # noqa: E402
 
-STAGE_NAMES = {k: label for k, label, _ in STAGES}
+STAGE_NAMES = dict(STAGES)
 
 
 def console_progress():
@@ -41,9 +41,7 @@ def console_progress():
 
 
 def build_settings(args, objects=None, offset=None, room2_offset=None) -> Settings:
-    s = Settings.create(keyframes=not args.every_time_point, keyframe_max_gap_s=args.keyframe_max_gap,
-                        keyframe_pixel_threshold=args.keyframe_threshold,
-                        keyframe_min_change=args.keyframe_min_change)
+    s = Settings()
     s.objects = parse_object_list(objects if objects is not None else args.objects)
     if offset not in (None, ""):
         s.sync_mode, s.manual_offset_s = "manual", float(offset)
@@ -87,8 +85,7 @@ def run_one(ego, room, gaze, out, settings, backend=None, room2=None):
           f"{m['looking_at_played_pct'] if m['looking_at_played_pct'] is not None else '-'}%")
     d = res.get("detection") or {}
     if d:
-        print(f"  Detector calls: {d['model_calls']} for {d['time_points']} time points "
-              f"({'keyframes' if d['keyframes_enabled'] else 'every time point'}).")
+        print(f"  Detector calls: {d['model_calls']} for {d['time_points']} time points.")
     for w in res["warnings"]:
         print("  ! " + w)
     print(f"  Excel: {res['files']['excel']}")
@@ -109,15 +106,6 @@ def main():
                                        "room2_offset, out]")
     ap.add_argument("--objects", default="", help='comma-separated objects, e.g. "red ball, teddy bear"')
     ap.add_argument("--preset", help=argparse.SUPPRESS)   # removed: the analysis always runs in Accurate mode
-    ap.add_argument("--every-time-point", action="store_true",
-                    help="run the detectors at every time point instead of only at keyframes "
-                         "(the previous workflow; slower, for comparisons)")
-    ap.add_argument("--keyframe-max-gap", type=float, help="longest time between detections in s (default 1.0)")
-    ap.add_argument("--keyframe-threshold", type=float,
-                    help="grey-level change (0-255) that counts as a changed pixel (default 20)")
-    ap.add_argument("--keyframe-min-change", type=float,
-                    help="smallest change that triggers a detection, as a share of the whole picture "
-                         "(default 0.001 = 0.1%%)")
     ap.add_argument("--offset", type=float, help="manual sync offset in s (room time - glasses time)")
     ap.add_argument("--no-sync", action="store_true", help="videos are already synchronised")
     ap.add_argument("--ego-start", type=float, help="segment start in the eye-tracking video (s); "

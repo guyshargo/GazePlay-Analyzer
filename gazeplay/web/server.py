@@ -81,15 +81,7 @@ def index():
 
 @app.get("/api/config")
 def config():
-    import importlib.util
-    has_ultra = importlib.util.find_spec("ultralytics") is not None
-    return jsonify({
-        "app": APP_NAME,
-        "defaults": Settings().to_dict(),
-        "stages": [{"id": k, "label": label} for k, label in STAGES],
-        "data_dir": str(DATA_DIR),
-        "max_concurrent_runs": runs()[1].max_concurrent,
-    })
+    return jsonify({"stages": [{"id": k, "label": label} for k, label in STAGES]})
 
 
 # ---------------------------------------------------------------------------

@@ -36,14 +36,6 @@ NON_OBJECT_GAZE = {NO_GAZE, NO_OBJECT, OUTSIDE_VIEW}
 POSE_MODEL = "yolo26s-pose.pt"              # people and body keypoints (room video)
 GENERAL_OBJECT_MODEL = "yoloe-26s-seg.pt"   # finds objects from their names (any object list)
 
-# Object detector trained on the study's own objects: a YOLO26s-seg model.
-# Put the trained weights file (Ultralytics' best.pt, renamed) in the models folder under this
-# name, or point the GAZEPLAY_OBJECT_MODEL environment variable at it. Its class names must match
-# the objects typed in the app (capitals and extra spaces are ignored). While the file is missing,
-# or when an analysis lists an object the model was not trained on, the general YOLOE model above
-# is used instead, which works with any object names.
-TRAINED_OBJECT_MODEL = os.environ.get("GAZEPLAY_OBJECT_MODEL", "gazeplay_objects_s.pt")
-
 
 @dataclass
 class Settings:
@@ -53,8 +45,7 @@ class Settings:
     # Sampling and models
     sample_rate: float = 10.0
     object_model: str = GENERAL_OBJECT_MODEL
-    trained_object_model: str | None = TRAINED_OBJECT_MODEL     # used instead when the file exists (see above)
-    det_imgsz: int = 640                                        # object detector input size (either model)
+    det_imgsz: int = 640                                        # object detector input size
     pose_model: str = POSE_MODEL
     pose_imgsz: int = 800
     det_conf: float = 0.25

@@ -552,7 +552,6 @@ def _context_sections(s, ego_video, room_video, gaze_file, ego_info, room_info, 
             ("Analysis settings", f"{s.sample_rate:g} time points per second, "
                                   f"{desc.get('object_imgsz') or s.det_imgsz} px object detector input"),
             ("Models", f"objects: {desc.get('object_model', '-')}"
-                       + (f" ({desc['object_model_kind']})" if desc.get("object_model_kind") else "")
                        + f"; people/pose: {desc.get('pose_model', '-')}; device: {desc.get('device', '-')}"),
             ("Interaction rule", f"an object counts as 'played with' when a hand is within "
                                  f"{s.contact_distance:.2f} torso lengths of its outline"),

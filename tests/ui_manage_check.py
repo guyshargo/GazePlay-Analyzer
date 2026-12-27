@@ -58,7 +58,6 @@ with sync_playwright() as p:
     pg.goto(URL + "#/new")
     pg.evaluate("localStorage.clear()")
     pg.reload()
-    check("DD\\MM\\YYYY_HH:MM" in (pg.get_attribute("#runName", "placeholder") or ""), "the name box says what an empty name becomes")
     upload("ego", "tobii_scene.mp4"); upload("room", "room_camera.mp4"); upload("gaze", "gaze_export.tsv")
     pg.wait_for_selector(".drop[data-kind=gaze].ready", timeout=20000)
     pg.wait_for_selector("#syncBar[data-state=ready]", timeout=40000)

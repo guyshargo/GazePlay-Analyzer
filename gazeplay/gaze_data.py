@@ -81,13 +81,6 @@ class GazeData:
                 return float(np.median(xs)), float(np.median(ys)), mv
         return None
 
-    def valid_fraction(self, t0: float, t1: float, rate: float | None = None) -> float:
-        rate = rate or self.info.get("sampling_rate_hz") or 50.0
-        n = np.count_nonzero((self.t >= t0) & (self.t <= t1))
-        expected = max(1.0, (t1 - t0) * rate)
-        return float(min(1.0, n / expected))
-
-
 # ---------------------------------------------------------------------------
 # Reading the table
 # ---------------------------------------------------------------------------

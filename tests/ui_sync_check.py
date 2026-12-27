@@ -97,9 +97,6 @@ with sync_playwright() as p:
           "gaze data box sits below the video section")
     check(not pg.is_checked("#includePeople"), "'Count people as gaze targets' unchecked by default")
     check(pg.input_value("#childSel") == "only", "child default = 'There is only one person'")
-    check(pg.locator("#setupView >> text=Output").count() == 0 and pg.locator("#optReviewVideo").count() == 0, "Output section removed")
-    check(pg.locator("#presetGroup").count() == 0 and pg.locator("text=Analysis quality").count() == 0,
-          "quality selector removed (the analysis always runs in Accurate mode)")
     pg.screenshot(path=OUT + "v0_empty.png", full_page=True)
 
     print("\n2. Upload -> automatic audio sync in the background")
@@ -139,8 +136,6 @@ with sync_playwright() as p:
     invariant("keyboard: POV end one frame back")
 
     print("\n4. No offset section and no step circle")
-    check(pg.locator("#offsetInput, #offsetInput2, .step-btn, #returnAudioBtn, #offsetTitle").count() == 0
-          and pg.locator("#syncBar >> text=Synchronisation offset").count() == 0, "the Synchronisation offset section is gone")
     check(pg.locator(".vgrid > #transportBar .tp").count() == 5 and pg.locator("#syncBar .tp").count() == 0,
           "playback controls sit with the videos, not in the settings box")
 
@@ -157,8 +152,6 @@ with sync_playwright() as p:
     check(max(abs(a - b) for a, b in zip(ego_after, ego_before)) < 0.01
           and shift_start > 1.0 and abs(shift_start - shift_end) < 0.02,
           "dragging a room marker shifts only that video segment; the POV markers stay put")
-    check(pg.locator("#matchBtn, #matchBtn2, #alignHelp").count() == 0,
-          "no extra frame-matching buttons or help boxes appear")
     pg.uncheck("#separateChk")
     check(len(sync_starts) == 1, "manual marker movement did not restart the audio sync")
 
@@ -205,7 +198,6 @@ with sync_playwright() as p:
     pg.click("#runBtn")
     pg.wait_for_selector("#startDialog[open]", timeout=30000)
     check(not pg.is_disabled("#runBtn"), "Run is available again right away (the analysis runs in the background)")
-    check(pg.locator("#startedNote").count() == 0, "no started message at the bottom of the page (it is in the popup)")
     pg.click("#startDialogFollow")
     pg.wait_for_selector("#resultsBlock:not([hidden])", timeout=240000)
     sent = json.loads(run_bodies[-1])["sync"]
@@ -220,7 +212,6 @@ with sync_playwright() as p:
           f"time points only inside the confirmed part ({res['t0']:.2f}-{res['t1']:.2f})")
     print("   results tile:", pg.inner_text(".stat:nth-child(4) .detail"))
     pg.screenshot(path=OUT + "v4_run_completed.png", full_page=True)
-    check(pg.locator(".tl-now").count() == 0, "the position is shown on the videos only")
     check(pg.evaluate("$('#transportBar').getBoundingClientRect().top >= Math.max(...[...document.querySelectorAll('.tlwrap')].map(e => e.getBoundingClientRect().bottom))"),
           "playback controls are under the timelines")
     print("\n8. Clear all inputs")

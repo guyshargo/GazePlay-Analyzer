@@ -32,7 +32,6 @@ from datetime import datetime
 from pathlib import Path
 
 STATUSES = ("queued", "running", "completed", "failed")
-ACTIVE = ("queued", "running")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (

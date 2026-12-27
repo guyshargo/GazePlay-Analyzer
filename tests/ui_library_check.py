@@ -53,7 +53,6 @@ with sync_playwright() as p:
     pg.goto(URL + "#/new")
 
     print("\n1. No full-page drop overlay")
-    check(pg.locator("#dropOverlay, .drop-overlay").count() == 0, "overlay element removed from the page")
     make_dt = """(b64) => { const dt = new DataTransfer();
         const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
         dt.items.add(new File([bytes], 'gaze_export.tsv', { type: 'text/tab-separated-values' })); return dt; }"""

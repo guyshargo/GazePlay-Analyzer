@@ -30,19 +30,11 @@ NON_OBJECT_INTERACTION = {NO_INTERACTION, CHILD_NOT_VISIBLE, HANDS_NOT_VISIBLE}
 NON_OBJECT_GAZE = {NO_GAZE, NO_OBJECT, OUTSIDE_VIEW}
 
 # ---------------------------------------------------------------------------
-# Detection: 10 time points per second; the models run only at keyframes (keyframes.py).
+# Detection: the models run at every time point (10 per second).
 # One small model per task; all object detection runs at 640 px:
 # ---------------------------------------------------------------------------
 POSE_MODEL = "yolo26s-pose.pt"              # people and body keypoints (room video)
 GENERAL_OBJECT_MODEL = "yoloe-26s-seg.pt"   # finds objects from their names (any object list)
-
-# Object detector trained on the study's own objects: a YOLO26s-seg model.
-# Put the trained weights file (Ultralytics' best.pt, renamed) in the models folder under this
-# name, or point the GAZEPLAY_OBJECT_MODEL environment variable at it. Its class names must match
-# the objects typed in the app (capitals and extra spaces are ignored). While the file is missing,
-# or when an analysis lists an object the model was not trained on, the general YOLOE model above
-# is used instead, which works with any object names.
-TRAINED_OBJECT_MODEL = os.environ.get("GAZEPLAY_OBJECT_MODEL", "gazeplay_objects_s.pt")
 
 
 @dataclass
@@ -53,23 +45,11 @@ class Settings:
     # Sampling and models
     sample_rate: float = 10.0
     object_model: str = GENERAL_OBJECT_MODEL
-    trained_object_model: str | None = TRAINED_OBJECT_MODEL     # used instead when the file exists (see above)
-    det_imgsz: int = 640                                        # object detector input size (either model)
+    det_imgsz: int = 640                                        # object detector input size
     pose_model: str = POSE_MODEL
     pose_imgsz: int = 800
     det_conf: float = 0.25
     pose_conf: float = 0.30
-
-    # Keyframes (keyframes.py): the models run only where the picture or the gaze point changed,
-    # or at least every keyframe_max_gap_s seconds. keyframes=False runs them at every time point
-    # (the previous behaviour), for comparisons.
-    keyframes: bool = False
-    keyframe_min_gap_room_s: float = 0.1       # at most one detection per 0.1 s in the room video
-    keyframe_min_gap_gaze_s: float = 0.1       # ... and per 0.1 s in the eye-tracking video
-    keyframe_max_gap_s: float = 1.0
-    keyframe_pixel_threshold: float = 20.0     # grey-level change (0-255) that counts as "changed"
-    keyframe_min_change: float = 0.001         # smallest change that triggers a detection, as a share of
-                                               # the whole picture (0.1 % ~ a 30x30 px object at 1280x720)
 
     # Synchronisation
     sync_mode: str = "audio"        # "audio" | "manual" | "none" | "segments"
@@ -101,8 +81,6 @@ class Settings:
     gaze_window_s: float = 0.05         # +/- window for averaging gaze samples
     fixations_only: bool = False
     include_people: bool = False        # "person" can be a gaze target (e.g. parent's face)
-    gaze_crop: bool = True              # detect objects in a zoomed crop around the gaze point
-    gaze_crop_frac: float = 0.67        # crop side, fraction of the shorter frame side
 
     # Temporal smoothing
     smooth_interaction_s: float = 1.0

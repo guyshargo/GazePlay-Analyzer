@@ -8,7 +8,7 @@ Shared timeline
     data is on the eye-tracking clock already.
 
 Source and timestamp of every observation
-    Each camera is analysed on its own (its own frames, child tracking and keyframes). A RoomSample
+    Each camera is analysed on its own (its own frames, child tracking). A RoomSample
     keeps the time of the frame it looked at (`t_frame`) and of the frame the detector last ran on
     (`t_detected`), both on that video's own clock; `View` says which camera it came from.
 
@@ -64,7 +64,6 @@ class View:
     title: str = "Room camera"
     samples: list = field(default_factory=list)   # one RoomSample per time point
     analyzer: object = None
-    keyframes: object = None
     store: object = None
 
     @property
@@ -258,7 +257,7 @@ def detections_table(views: list[View]) -> pd.DataFrame:
     rows = []
     for order, v in enumerate(views):
         for smp in v.samples:
-            if not smp.detected or not smp.has_frame:
+            if not smp.has_frame:
                 continue
             t_vid = smp.t_detected if smp.t_detected is not None else smp.t_room
             t_eye = t_vid - v.offset_s
@@ -343,10 +342,9 @@ def summary_rows(views: list[View], stats: dict) -> list[tuple[str, str]]:
 def view_dicts(views: list[View]) -> list[dict]:
     out = []
     for v in views:
-        kf = v.keyframes.describe() if v.keyframes is not None else {}
         out.append({"key": v.key, "name": v.name, "file": v.path.replace("\\", "/").split("/")[-1],
                     "offset_s": round(float(v.offset_s), 6), "fps": v.info.fps,
                     "sync": v.sync.to_dict() if v.sync is not None else None,
                     "pose_calls": getattr(v.analyzer, "pose_calls", 0),
-                    "object_calls": getattr(v.analyzer, "object_calls", 0), **kf})
+                    "object_calls": getattr(v.analyzer, "object_calls", 0)})
     return out

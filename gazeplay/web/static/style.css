@@ -462,3 +462,14 @@ table.sections td.sec-cell { cursor: pointer; min-width: 190px; }
 table.sections td.sec-cell:hover { background: var(--accent-soft); }
 table.sections .sec-time { font-variant-numeric: tabular-nums; }
 table.sections td.io-cell { white-space: nowrap; }
+
+/* ---------- finished-analysis notifications ---------- */
+.notices { position: fixed; right: 8px; bottom: 8px; z-index: 60; width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; padding: 8px; }
+.notices:empty { display: none; }
+.notice { display: flex; align-items: flex-start; gap: 12px; margin-top: 10px; padding: 14px 12px 14px 14px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+.notice:first-child { margin-top: 0; }
+.notice-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; overflow-wrap: anywhere; }
+.notice-text span { color: var(--text-2); }
+.notice-text a { color: var(--accent); font-weight: 600; align-self: flex-start; }
+.notice-x { flex: none; margin: -6px -4px 0 0; width: 28px; height: 28px; border: 0; border-radius: 8px; background: none; color: var(--text-3); font-size: 20px; line-height: 1; cursor: pointer; }
+.notice-x:hover { background: var(--accent-soft); color: var(--text); }
